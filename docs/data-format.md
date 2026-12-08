@@ -14,8 +14,8 @@ for that).
 - **S3**: `s3://mountainproject-data-<account_id>-us-east-2/mountainproject/raw/<export_name>/` —
   a copy of the local `data/exports/` tree, uploaded with `aws s3 sync`. No transformation,
   no lifecycle rules (Standard storage class — this is read frequently by a live site, not archival).
-  **The copy is incomplete as of 2026-12-07:** 101 local files (3.6 GB), including several
-  consolidated tables such as some `route_ticks.jsonl`, are not in the bucket.
+  As of 2026-12-08 the bucket matches the local tree by file name and size (864,234 files,
+  35.5 GB). There is no automatic sync, so re-run `aws s3 sync` after any new scrape.
 
 `<export_name>` examples: `california`, `colorado`, `europe`, `north_america`, `holcomb_valley_pinnacles`.
 70 local export directories (all 50 states + a few named sub-regions + 8
