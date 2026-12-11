@@ -34,6 +34,7 @@ class CrawlOptions:
     fetch_route_stats: bool = False
     skip_existing_route_stats: bool = False
     reuse_existing_data: bool = False
+    reuse_existing_routes: bool = False
     route_workers: int = 8
     route_stats_workers: int = 8
     resolve_photo_pages: bool = False
@@ -50,6 +51,7 @@ class MountainProjectCrawler:
         options: CrawlOptions,
         log: Callable[[str], None] | None = None,
         progress=None,
+        route_stats_fetcher: RouteStatsFetcher | None = None,
     ) -> None:
         self.client = client
         self.exporter = exporter
@@ -67,7 +69,7 @@ class MountainProjectCrawler:
         self._route_breadcrumb_url_prefix: list[str] | None = None
         self._photo_lock = threading.Lock()
         self._thread_local = threading.local()
-        self._route_stats_fetcher = RouteStatsFetcher(
+        self._route_stats_fetcher = route_stats_fetcher or RouteStatsFetcher(
             client,
             workers=max(1, options.route_stats_workers),
         )
@@ -268,7 +270,7 @@ class MountainProjectCrawler:
 
     def _scrape_route(self, route_url: str, *, client: MountainProjectClient | None = None) -> RouteRecord:
         client = client or self.client
-        if self.options.reuse_existing_data:
+        if self.options.reuse_existing_data or self.options.reuse_existing_routes:
             existing = self.exporter.load_route_by_url(route_url)
             if existing is not None:
                 self.log(f"Reusing saved route: {route_url}")

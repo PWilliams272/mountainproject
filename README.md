@@ -210,6 +210,25 @@ If you omit `--output-dir`, the scraper derives one automatically as `data/expor
 
 When `--reuse-catalog` is on, the scraper will reuse matching areas, routes, and route stats from sibling export directories under `data/exports/`. That is now the default behavior, so overlapping subtree pulls can skip previously saved records while still writing a self-contained export directory for the new run.
 
+## Keeping an area up to date
+
+Re-crawl one area (and everything under it) into a new export, re-downloading only the route stats
+lists whose live count changed, and list the photos that are new:
+
+```bash
+mountainproject refresh-area "Holcomb Valley Pinnacles Climbing" --dry-run   # plan only
+mountainproject refresh-area "Holcomb Valley Pinnacles Climbing" --download-photos medium
+```
+
+Find new and removed areas and routes site-wide from the sitemaps (about 450 requests; the sitemap
+`lastmod` dates do not reflect real edits, so they cannot say what changed):
+
+```bash
+mountainproject sitemap fetch
+mountainproject sitemap diff
+mountainproject sitemap area "Holcomb Valley Pinnacles Climbing"
+```
+
 ## Programmatic access
 
 Use the loader and query helpers when you want to work with previously scraped exports in notebooks, analysis code, or an application layer:
