@@ -250,3 +250,38 @@ def test_catalog_serves_latest_refresh_stats_first(tmp_path: Path) -> None:
         )
     bundle = ExportCatalog(root=tmp_path).load_route_stats("5")
     assert bundle is not None and bundle.summary.ticks_count == 9
+
+
+def test_hardware_subpages_are_not_treated_as_areas_or_routes() -> None:
+    from bs4 import BeautifulSoup
+
+    from mountainproject.scraper.extract import is_hardware_page_url, parse_child_area_urls
+
+    assert is_hardware_page_url("https://www.mountainproject.com/route/hardware/1/x")
+    assert not is_hardware_page_url("https://www.mountainproject.com/route/1/x")
+    html = (
+        '<a href="/area/2/child">c</a><a href="/area/hardware/3/other">h</a>'
+        '<a href="/area/hardware/details/3/other">d</a>'
+    )
+    urls = parse_child_area_urls(
+        BeautifulSoup(html, "html.parser"),
+        page_url="https://www.mountainproject.com/area/1/top",
+        current_area_id="1",
+        breadcrumb_urls=[],
+    )
+    assert urls == ["https://www.mountainproject.com/area/2/child"]
+
+
+def test_load_exports_drops_stored_hardware_records(tmp_path: Path) -> None:
+    from mountainproject.reader.loaders import load_exports
+
+    for name, url, title in (
+        ("aaa", "https://www.mountainproject.com/route/hardware/7/r", "Fixed Hardware for R"),
+        ("zzz", "https://www.mountainproject.com/route/7/r", "R"),
+    ):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "manifest.json").write_text(json.dumps({"finished_at": "2026-01-01T00:00:00+00:00"}))
+        (directory / "routes.jsonl").write_text(json.dumps({"route_id": "7", "url": url, "name": title}) + "\n")
+    data = load_exports(export_root=tmp_path, project_root=tmp_path, select_all=True, open_duckdb=False, tables=("routes",), dedupe=True)
+    assert list(data.routes["name"]) == ["R"]

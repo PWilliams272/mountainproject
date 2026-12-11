@@ -92,6 +92,14 @@ def canonical_page_url(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
+def is_hardware_page_url(url: str) -> bool:
+    """True for the "Fixed Hardware" sub-pages (``/area/hardware/<id>/...``, ``/route/hardware/<id>/...``).
+
+    They reuse the parent's id but hold no area/route data, so they must not be crawled as areas or routes.
+    """
+    return "/hardware/" in urlsplit(url).path
+
+
 def is_mountainproject_page_url(url: str) -> bool:
     parts = urlsplit(url)
     if not parts.netloc:
@@ -281,7 +289,7 @@ def parse_child_area_urls(
         if not href:
             continue
         href = canonical_page_url(href)
-        if not is_mountainproject_page_url(href):
+        if not is_mountainproject_page_url(href) or is_hardware_page_url(href):
             continue
         href_area_id = extract_object_id(href, "area")
         if href_area_id is None:
@@ -640,7 +648,7 @@ def parse_area_page(html: str, page_url: str) -> AreaRecord:
         if not href or "/route/stats/" in href:
             continue
         href = canonical_page_url(href)
-        if not is_route_page_url(href):
+        if not is_route_page_url(href) or is_hardware_page_url(href):
             continue
         route_urls.append(href)
 

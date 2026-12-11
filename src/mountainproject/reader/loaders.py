@@ -206,6 +206,11 @@ def load_exports(
         name: read_jsonl_many(output_dirs, file_name) if name in wanted else pd.DataFrame()
         for name, file_name in TABLE_FILES.items()
     }
+    for name in ("areas", "routes"):
+        frame = frames[name]
+        if not frame.empty and "url" in frame.columns:
+            # Drop "Fixed Hardware" sub-pages that older scrapes stored as if they were areas/routes.
+            frames[name] = frame[~frame["url"].fillna("").str.contains("/hardware/", regex=False)].reset_index(drop=True)
     if dedupe:
         ranks = export_ranks(manifests)
         parents = {
