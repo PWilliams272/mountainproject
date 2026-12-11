@@ -172,7 +172,7 @@ def download_photos(
             try:
                 time.sleep(delay)
                 response = session.get(url, timeout=30)
-                if response.status_code == 200 and response.content.startswith(b"\xff\xd8\xff"):
+                if response.status_code == 200 and response.headers.get("content-type", "").startswith("image/"):
                     dest.write_bytes(response.content)
                     stats[size] += 1
                 else:
