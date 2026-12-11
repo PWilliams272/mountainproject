@@ -137,6 +137,38 @@ def prefer_best_export(
     return frame[rank == best].reset_index(drop=True)
 
 
+def _winner_map(parents: pd.DataFrame, id_column: str) -> dict[str, str]:
+    if parents.empty or "output_name" not in parents.columns:
+        return {}
+    return dict(zip(parents[id_column].astype(str), parents["output_name"], strict=True))
+
+
+def _prefer_parent_export(
+    frame: pd.DataFrame,
+    parent_columns: list[str],
+    winners: dict[str, dict[str, str]],
+    ranks: dict[str, int],
+    *,
+    parent_type: str | None = None,
+) -> pd.DataFrame:
+    """Keep child rows from the export that won the *parent* record, not merely the best one with rows.
+
+    Otherwise a refresh in which an area lost all its photos would lose to an old export that still
+    lists them. Parents with no winner (parent table not loaded) fall back to the best export with rows.
+    """
+    if frame.empty or "output_name" not in frame.columns:
+        return frame
+    kinds = frame[parent_columns[0]] if parent_type is None else pd.Series(parent_type, index=frame.index)
+    ids = frame[parent_columns[-1]].astype(str)
+    winner = pd.Series(
+        [winners.get(kind, {}).get(pid) for kind, pid in zip(kinds, ids, strict=True)], index=frame.index
+    )
+    keep_winner = winner.notna() & (frame["output_name"] == winner)
+    unresolved = winner.isna()
+    fallback = prefer_best_export(frame[unresolved], parent_columns, ranks)
+    return pd.concat([frame[keep_winner], fallback]).sort_index().reset_index(drop=True)
+
+
 def unique_row_count(frame: pd.DataFrame, columns: list[str]) -> int:
     if frame.empty:
         return 0
@@ -219,8 +251,20 @@ def load_exports(
             "comments": ["parent_type", "parent_id"],
             "photos": ["parent_type", "parent_id"],
         }
+        for name in ("areas", "routes"):
+            frames[name] = prefer_best_export(frames[name], parents[name], ranks)
+        winners = {
+            "area": _winner_map(frames["areas"], "area_id"),
+            "route": _winner_map(frames["routes"], "route_id"),
+        }
         for name in frames:
-            frames[name] = prefer_best_export(frames[name], parents.get(name, ["route_id"]), ranks)
+            if name in ("areas", "routes"):
+                continue
+            frame = frames[name]
+            if name in ("comments", "photos"):
+                frames[name] = _prefer_parent_export(frame, ["parent_type", "parent_id"], winners, ranks)
+            else:
+                frames[name] = _prefer_parent_export(frame, ["route_id"], winners, ranks, parent_type="route")
     areas, routes, comments, photos = (frames[n] for n in ("areas", "routes", "comments", "photos"))
     route_stats_summary, route_stars = frames["route_stats_summary"], frames["route_stars"]
     route_suggested_ratings, route_todos, route_ticks = (

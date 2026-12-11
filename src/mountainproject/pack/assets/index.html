@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crag pack</title>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1 id="title">Crag pack</h1>
+  <label>Map <select id="basemap"></select></label>
+  <button id="toggle" type="button">Map / List</button>
+</header>
+<main>
+  <aside id="side">
+    <nav id="tabs">
+      <button data-tab="routes" class="on">Routes</button>
+      <button data-tab="topo">Topos</button>
+      <button data-tab="photo">Photos</button>
+    </nav>
+    <section id="filters">
+      <input id="q" type="search" placeholder="Search routes">
+      <select id="area"></select>
+      <div id="types"></div>
+      <div class="row">Rope <select id="ymin"></select> to <select id="ymax"></select></div>
+      <div class="row">Boulder <select id="vmin"></select> to <select id="vmax"></select></div>
+      <div class="row">Min stars <select id="stars"><option>0</option><option>2</option><option>2.5</option><option>3</option><option>3.5</option><option>4</option></select>
+        Min votes <input id="votes" type="number" min="0" value="0"></div>
+      <div id="count"></div>
+    </section>
+    <div id="list"></div>
+  </aside>
+  <div id="map"></div>
+</main>
+<section id="detail" hidden></section>
+<div id="viewer" hidden></div>
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

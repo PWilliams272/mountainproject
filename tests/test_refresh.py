@@ -285,3 +285,43 @@ def test_load_exports_drops_stored_hardware_records(tmp_path: Path) -> None:
         (directory / "routes.jsonl").write_text(json.dumps({"route_id": "7", "url": url, "name": title}) + "\n")
     data = load_exports(export_root=tmp_path, project_root=tmp_path, select_all=True, open_duckdb=False, tables=("routes",), dedupe=True)
     assert list(data.routes["name"]) == ["R"]
+
+
+def test_child_rows_follow_the_winning_parent_export(tmp_path: Path) -> None:
+    from mountainproject.reader.loaders import load_exports
+
+    old = tmp_path / "old"
+    fresh = tmp_path / "fresh"
+    for directory in (old, fresh):
+        directory.mkdir()
+    (old / "manifest.json").write_text(json.dumps({"finished_at": "2026-01-01T00:00:00+00:00"}))
+    (fresh / "manifest.json").write_text(
+        json.dumps({"finished_at": "2026-02-01T00:00:00+00:00", "refresh": {"area_url": "x"}})
+    )
+    for directory in (old, fresh):
+        (directory / "areas.jsonl").write_text(
+            json.dumps({"area_id": "1", "url": "https://www.mountainproject.com/area/1/a", "name": "A"}) + "\n"
+        )
+    photo = {"photo_id": "9", "parent_type": "area", "parent_id": "1", "thumbnail_url": "u"}
+    (old / "photos.jsonl").write_text(json.dumps(photo) + "\n")
+    (fresh / "photos.jsonl").write_text("")  # the refreshed area no longer has any photos
+    data = load_exports(
+        export_root=tmp_path, project_root=tmp_path, select_all=True,
+        open_duckdb=False, tables=("areas", "photos"), dedupe=True,
+    )
+    assert data.photos.empty
+
+
+def test_pack_grades_and_photo_helpers() -> None:
+    from mountainproject.pack.builder import photo_kind, sized_url
+    from mountainproject.pack.grades import parse_grade
+
+    easy, hard = parse_grade("5.9 YDS 5c French"), parse_grade("5.10a YDS 6a French")
+    assert easy[1] == hard[1] == "yds" and easy[2] < hard[2]
+    assert parse_grade("5.10a/b YDS")[2] > parse_grade("5.10a YDS")[2]
+    assert parse_grade("V3 YDS")[:2] == ("V3", "v")
+    assert parse_grade("V-easy YDS")[2] < parse_grade("V0 YDS")[2]
+    assert parse_grade("Easy 5th")[1] is None
+    url = "https://mountainproject.com/assets/photos/climb/1_smallMed_2_topo.jpg?cache=3"
+    assert photo_kind(url) == "topo" and photo_kind(url.replace("_topo", "")) == "photo"
+    assert sized_url(url, "medium") == "https://mountainproject.com/assets/photos/climb/1_medium_2_topo.jpg"
