@@ -14,6 +14,7 @@ from ..storage.catalog import ExportCatalog
 from ..storage.exporters import JsonExporter
 from ..storage.structured_store import StructuredLocalStore
 from ..viewer.cli import app as viewer_app
+from .sitemap import app as sitemap_app
 from .client import MountainProjectClient
 from .crawler import CrawlOptions, MountainProjectCrawler
 from .extract import (
@@ -26,9 +27,11 @@ from .progress import create_progress_reporter, format_elapsed
 
 app = typer.Typer(no_args_is_help=True, help="Scrape Mountain Project areas into JSON and JSONL files.")
 app.add_typer(viewer_app, name="viewer")
+app.add_typer(sitemap_app, name="sitemap")
 CLI_COMMAND_NAMES = {
     "scrape-area",
     "viewer",
+    "sitemap",
     "list-state-area-urls",
     "list-continent-area-urls",
     "list-pulled-states",
