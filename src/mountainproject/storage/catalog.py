@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -20,6 +22,33 @@ class StoredManifestRef:
     export_name: str
     path: Path
     manifest: dict[str, object]
+
+
+# The 8 international continent-root exports. Each is a superset that duplicates every state or
+# named sub-region export reachable from it, so a more specific export is preferred over these.
+CONTINENT_ROOTS = frozenset(
+    {"africa", "antarctica", "asia", "australia", "europe", "north_america", "oceania", "south_america"}
+)
+
+
+def export_priority_key(name: str, manifest: dict[str, object]) -> tuple[int, float, float, str]:
+    """Sort key deciding which export's copy of a record wins; lower sorts first and wins.
+
+    1. ``refresh-area`` exports (manifest has a ``refresh`` section) beat every original pull,
+       newest refresh first: their pages and stats were freshly downloaded.
+    2. Original pulls: a specific (non continent-root) export beats a continent root; ties are
+       broken by export name, which keeps results stable and matches how exports were read before
+       this ordering existed. Original pulls reuse records saved by earlier ones, so their copies
+       of a record are normally identical.
+    """
+    finished = str(manifest.get("finished_at") or "")
+    try:
+        timestamp = datetime.fromisoformat(finished).timestamp()
+    except ValueError:
+        timestamp = 0.0
+    if "refresh" in manifest:
+        return (0, -timestamp, 0.0, name)
+    return (1, float(name in CONTINENT_ROOTS), 0.0, name)
 
 
 def _canonical_page_url(url: str) -> str:
@@ -43,6 +72,7 @@ class ExportCatalog:
         self._route_stats_refs: dict[str, StoredObjectRef] = {}
         self._completed_crawl_refs: dict[str, StoredManifestRef] = {}
         self._scanned = False
+        self._scan_lock = threading.Lock()
 
     def load_area_by_url(self, area_url: str):
         self._ensure_scanned()
@@ -97,18 +127,28 @@ class ExportCatalog:
         return sorted(refs, key=lambda ref: str(ref.manifest.get("start_url") or ""))
 
     def _ensure_scanned(self) -> None:
-        if self._scanned:
-            return
-        self._scanned = True
-        if not self.root.exists():
-            return
+        # Worker threads share one catalog; hold the lock until the scan finishes so none of them
+        # reads a half-built index (and wrongly concludes a record was never stored).
+        with self._scan_lock:
+            if self._scanned:
+                return
+            if self.root.exists():
+                # Highest-priority exports are indexed first and the first copy of a record wins.
+                for export_dir in sorted(
+                    (path for path in self.root.iterdir() if path.is_dir()), key=self._priority_for
+                ):
+                    if self.current_output_dir is not None and export_dir.resolve() == self.current_output_dir:
+                        continue
+                    if not self._should_include_export(export_dir):
+                        continue
+                    self._index_export(export_dir)
+            self._scanned = True
 
-        for export_dir in sorted(path for path in self.root.iterdir() if path.is_dir()):
-            if self.current_output_dir is not None and export_dir.resolve() == self.current_output_dir:
-                continue
-            if not self._should_include_export(export_dir):
-                continue
-            self._index_export(export_dir)
+    @staticmethod
+    def _priority_for(export_dir: Path) -> tuple[int, float, float, str]:
+        manifest_path = export_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+        return export_priority_key(export_dir.name, manifest)
 
     def _should_include_export(self, export_dir: Path) -> bool:
         routes_jsonl = export_dir / "routes.jsonl"

@@ -213,6 +213,11 @@ you're doing it in another language.
 - `reader/loaders.py::load_exports()` adds an `output_name` column when loading multiple exports —
   keep that if you need provenance (which scrape run last touched a record), drop it after dedup if
   you don't.
+- **Which copy wins.** `load_exports(..., dedupe=True)` keeps one copy of each record, and all the
+  rows of one parent (a route's ticks, an area's photos) come from the same export. Priority: a
+  `refresh-area` export (its manifest has a `refresh` section; newest first) beats every original
+  pull; among original pulls a state or sub-region export beats a continent root, then export name.
+  `tables=("areas", "routes")` loads only those tables, which avoids reading the large stats files.
 
 ## Reading it
 
@@ -261,5 +266,7 @@ extension if you'd rather push the aggregation to DuckDB instead of the app.
 - **`route_ticks.date` and `comments.posted_at` are free-text, not ISO** — parse before sorting or
   filtering by date range. `created_at`/`updated_at` on the stats tables ARE proper ISO 8601 UTC.
 - **No `updated_at`/freshness field per area or route row** — the only freshness signal is the
-  export's own `manifest.json.finished_at`. If a route was re-scraped in a later run, whichever
-  export directory's JSONL you're reading wins; there's no cross-export "last seen" merge logic yet.
+  export's own `manifest.json.finished_at`. A re-scrape of one area is a `refresh-area` export
+  (`data/exports/<area>_refresh_<YYYYMMDD>`); `load_exports(dedupe=True)` and the climbing index
+  export prefer those over older pulls. Original pulls reuse earlier records, so their
+  `finished_at` is not when a record was scraped.

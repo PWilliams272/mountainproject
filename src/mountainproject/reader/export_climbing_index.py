@@ -16,21 +16,17 @@ from pathlib import Path
 
 import pandas as pd
 
-from .loaders import TABLE_FILES, read_jsonl_many, resolve_project_root, select_output_dirs
+from .loaders import (
+    TABLE_FILES,
+    export_ranks,
+    load_manifests,
+    prefer_best_export,
+    read_jsonl_many,
+    resolve_project_root,
+    select_output_dirs,
+)
 
-# The 8 international continent-root exports. An area also covered by a state or named
-# sub-region export should prefer that more specific export's row when deduping, since
-# the continent root is a superset that duplicates every reachable state/sub-region.
-CONTINENT_ROOTS = {
-    "africa",
-    "antarctica",
-    "asia",
-    "australia",
-    "europe",
-    "north_america",
-    "oceania",
-    "south_america",
-}
+# Continent roots are the lowest-priority exports; see storage.catalog.export_priority_key.
 
 DEFAULT_OUTPUT_DIR = "climbing_index"
 
@@ -40,19 +36,16 @@ def _load_all_areas(project_root: Path | None = None) -> pd.DataFrame:
     areas = read_jsonl_many(output_dirs, TABLE_FILES["areas"])
     if areas.empty:
         raise RuntimeError("No areas.jsonl rows found across any export — check data/exports/.")
+    areas.attrs["export_ranks"] = export_ranks(load_manifests(output_dirs))
     return areas
 
 
 def _dedup_areas(areas: pd.DataFrame) -> pd.DataFrame:
-    # Prefer non-continent-root exports: sort so continent-root rows sort last, then
-    # keep the first row per area_id. Ties among non-continent-root exports are broken
-    # arbitrarily (row content doesn't meaningfully differ between exports for a given
-    # area — output_name is provenance, not content).
-    areas = areas.copy()
-    areas["_is_continent_root"] = areas["output_name"].isin(CONTINENT_ROOTS)
-    areas = areas.sort_values("_is_continent_root", kind="stable")
-    areas = areas.drop_duplicates(subset="area_id", keep="first")
-    return areas.drop(columns="_is_continent_root")
+    # One row per area_id, taken from its highest-priority export: a refresh-area export (newest
+    # first) beats an original pull; among original pulls a state/sub-region export beats a
+    # continent root. See storage.catalog.export_priority_key.
+    ranks = areas.attrs.get("export_ranks") or {name: 0 for name in areas["output_name"].unique()}
+    return prefer_best_export(areas, ["area_id"], ranks).drop_duplicates(subset="area_id")
 
 
 def _region_for(breadcrumbs: object) -> str | None:

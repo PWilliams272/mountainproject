@@ -147,7 +147,9 @@ def main() -> None:
 
 
 def _load_map_frames(*, area: str, output_name: str | None) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series]:
-    loaded = load_exports(select_all=True, open_duckdb=False)
+    loaded = load_exports(
+        select_all=True, open_duckdb=False, tables=("areas", "routes"), dedupe=True
+    )
     try:
         resolved_area = resolve_area(loaded, area, output_name=output_name)
         resolved_area_url = str(resolved_area["url"])

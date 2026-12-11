@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import pandas as pd
+
+from ..storage.catalog import export_priority_key
 
 
 TABLE_FILES = {
@@ -112,6 +115,28 @@ def read_jsonl_many(output_dirs: dict[str, Path], file_name: str) -> pd.DataFram
     return pd.concat(frames, ignore_index=True, sort=False)
 
 
+def export_ranks(manifests: dict[str, dict[str, Any]]) -> dict[str, int]:
+    """Rank exports by priority (0 wins) using :func:`export_priority_key`."""
+    ordered = sorted(manifests, key=lambda name: export_priority_key(name, manifests[name]))
+    return {name: position for position, name in enumerate(ordered)}
+
+
+def prefer_best_export(
+    frame: pd.DataFrame,
+    parent_columns: list[str],
+    ranks: dict[str, int],
+) -> pd.DataFrame:
+    """Keep, for each parent (e.g. ``route_id``), only the rows from its highest-priority export.
+
+    Whole parents come from one export, so a route's ticks never mix an old pull with a refresh.
+    """
+    if frame.empty or "output_name" not in frame.columns:
+        return frame
+    rank = frame["output_name"].map(ranks).fillna(len(ranks))
+    best = rank.groupby([frame[column] for column in parent_columns]).transform("min")
+    return frame[rank == best].reset_index(drop=True)
+
+
 def unique_row_count(frame: pd.DataFrame, columns: list[str]) -> int:
     if frame.empty:
         return 0
@@ -158,6 +183,8 @@ def load_exports(
     export_root: Path | None = None,
     project_root: Path | None = None,
     open_duckdb: bool = True,
+    tables: Iterable[str] | None = None,
+    dedupe: bool = False,
 ) -> LoadedExports:
     project_root = resolve_project_root(project_root)
     data_root = resolve_data_root(project_root)
@@ -171,15 +198,31 @@ def load_exports(
     )
     manifests = load_manifests(output_dirs)
 
-    areas = read_jsonl_many(output_dirs, TABLE_FILES["areas"])
-    routes = read_jsonl_many(output_dirs, TABLE_FILES["routes"])
-    comments = read_jsonl_many(output_dirs, TABLE_FILES["comments"])
-    photos = read_jsonl_many(output_dirs, TABLE_FILES["photos"])
-    route_stats_summary = read_jsonl_many(output_dirs, TABLE_FILES["route_stats_summary"])
-    route_stars = read_jsonl_many(output_dirs, TABLE_FILES["route_stars"])
-    route_suggested_ratings = read_jsonl_many(output_dirs, TABLE_FILES["route_suggested_ratings"])
-    route_todos = read_jsonl_many(output_dirs, TABLE_FILES["route_todos"])
-    route_ticks = read_jsonl_many(output_dirs, TABLE_FILES["route_ticks"])
+    wanted = set(TABLE_FILES) if tables is None else set(tables)
+    unknown = wanted - set(TABLE_FILES)
+    if unknown:
+        raise ValueError(f"Unknown tables: {sorted(unknown)}")
+    frames = {
+        name: read_jsonl_many(output_dirs, file_name) if name in wanted else pd.DataFrame()
+        for name, file_name in TABLE_FILES.items()
+    }
+    if dedupe:
+        ranks = export_ranks(manifests)
+        parents = {
+            "areas": ["area_id"],
+            "routes": ["route_id"],
+            "comments": ["parent_type", "parent_id"],
+            "photos": ["parent_type", "parent_id"],
+        }
+        for name in frames:
+            frames[name] = prefer_best_export(frames[name], parents.get(name, ["route_id"]), ranks)
+    areas, routes, comments, photos = (frames[n] for n in ("areas", "routes", "comments", "photos"))
+    route_stats_summary, route_stars = frames["route_stats_summary"], frames["route_stars"]
+    route_suggested_ratings, route_todos, route_ticks = (
+        frames["route_suggested_ratings"],
+        frames["route_todos"],
+        frames["route_ticks"],
+    )
 
     single_output_dir = next(iter(output_dirs.values())) if len(output_dirs) == 1 else None
     duckdb_path = single_output_dir / "structured" / "mountainproject.duckdb" if single_output_dir else None
