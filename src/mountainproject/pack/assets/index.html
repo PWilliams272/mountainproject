@@ -2,42 +2,84 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>Crag pack</title>
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header>
-  <h1 id="title">Crag pack</h1>
-  <label>Map <select id="basemap"></select></label>
-  <button id="toggle" type="button">Map / List</button>
-</header>
-<main>
-  <aside id="side">
-    <nav id="tabs">
-      <button data-tab="routes" class="on">Routes</button>
-      <button data-tab="topo">Topos</button>
-      <button data-tab="photo">Photos</button>
-    </nav>
-    <section id="filters">
-      <input id="q" type="search" placeholder="Search routes">
-      <select id="area"></select>
-      <div id="types"></div>
-      <div class="row">Rope <select id="ymin"></select> to <select id="ymax"></select></div>
-      <div class="row">Boulder <select id="vmin"></select> to <select id="vmax"></select></div>
-      <div class="row">Min stars <select id="stars"><option>0</option><option>2</option><option>2.5</option><option>3</option><option>3.5</option><option>4</option></select>
-        Min votes <input id="votes" type="number" min="0" value="0"></div>
-      <div id="count"></div>
-    </section>
-    <div id="list"></div>
-  </aside>
-  <div id="map"></div>
-</main>
-<section id="detail" hidden></section>
+<div id="map"></div>
+
+<div id="topbar">
+  <div id="search">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 015.9 12.1l4.3 4.3-1.4 1.4-4.3-4.3A7.5 7.5 0 1110.5 3zm0 2a5.5 5.5 0 100 11 5.5 5.5 0 000-11z" fill="currentColor"/></svg>
+    <input id="q" type="search" placeholder="Search routes" autocomplete="off">
+  </div>
+  <button id="filterBtn" class="pill" type="button">Filters<span id="badge" hidden></span></button>
+  <select id="basemap" class="pill" aria-label="Map style"></select>
+</div>
+
+<div id="levels" class="seg floating">
+  <button data-level="groups" type="button">Groups</button>
+  <button data-level="walls" type="button">Walls</button>
+  <button data-level="routes" type="button">Climbs</button>
+</div>
+<label id="autoZoom" class="devtoggle"><input type="checkbox" checked> Auto by zoom <small>(dev)</small></label>
+<div id="map3d" hidden></div>
+<button id="btn3d" class="fab" type="button" aria-label="3D view"><b>3D</b></button>
+<button id="btnTrails" class="fab on" type="button" aria-label="Show trails" title="Trails"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 19c4 0 3-6 8-6s4-6 8-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="3 3" stroke-linecap="round"/></svg></button>
+<button id="btnLabels" class="fab on" type="button" aria-label="Show labels" title="Labels"><b>Aa</b></button>
+<button id="locate" class="fab" type="button" aria-label="My location">
+  <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 8a4 4 0 100 8 4 4 0 000-8zm8.9 3A9 9 0 0013 3.1V1h-2v2.1A9 9 0 003.1 11H1v2h2.1A9 9 0 0011 20.9V23h2v-2.1A9 9 0 0020.9 13H23v-2h-2.1zM12 19a7 7 0 110-14 7 7 0 010 14z" fill="currentColor"/></svg>
+</button>
+
+<section id="areaPage" hidden>
+  <div class="ap-head">
+    <button id="apBack" class="icon" type="button" aria-label="Back">&#8249;</button>
+    <div class="ap-title"><div id="apCrumbs"></div><h1 id="apTitle"></h1></div>
+    <button id="apMap" class="pill" type="button">On map</button>
+  </div>
+  <div id="apTabs" class="seg"></div>
+  <div id="apBody"></div>
+</section>
+
+<section id="panel" hidden>
+  <header><h1 id="title"></h1><span id="count"></span></header>
+  <div id="list"></div>
+</section>
+
+<nav id="nav">
+  <button data-view="map" class="on">Map</button>
+  <button data-view="walls">Walls</button>
+  <button data-view="routes">Routes</button>
+  <button data-view="topo">Topos</button>
+  <button data-view="photo">Photos</button>
+</nav>
+
+<div id="scrim" hidden></div>
+<section id="filterSheet" class="sheet" hidden>
+  <div class="grab"></div>
+  <h2>Filters</h2>
+  <label class="field" id="packField" hidden>Pack<select id="pack"></select></label>
+  <label class="field">Area<select id="area"></select></label>
+  <div class="field"><span>Type</span><div id="types" class="chips"></div></div>
+  <div class="field"><span>Rope grade</span><div class="range"><select id="ymin"></select><i>to</i><select id="ymax"></select></div></div>
+  <div class="field"><span>Boulder grade</span><div class="range"><select id="vmin"></select><i>to</i><select id="vmax"></select></div></div>
+  <div class="field" id="styleField" hidden><span>Style <small>(from comments and descriptions)</small></span><div id="styles" class="chips"></div></div>
+  <div class="field"><span>Rating</span><div id="stars" class="chips"></div></div>
+  <label class="field">Minimum votes<input id="votes" type="number" inputmode="numeric" min="0" value="0"></label>
+  <div class="actions"><button id="reset" class="ghost" type="button">Reset</button><button id="apply" class="primary" type="button">Show routes</button></div>
+</section>
+
+<section id="detail" class="sheet" hidden></section>
 <div id="viewer" hidden></div>
+
 <script src="vendor/leaflet/leaflet.js"></script>
-<script src="data.js"></script>
+<script src="vendor/maplibre/maplibre-gl.js"></script>
+<script src="data.js" onerror="this.remove()"></script>
+<script src="enrich.js" onerror="this.remove()"></script>
 <script src="app.js"></script>
 </body>
 </html>

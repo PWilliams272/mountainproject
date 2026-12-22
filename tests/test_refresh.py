@@ -325,3 +325,39 @@ def test_pack_grades_and_photo_helpers() -> None:
     url = "https://mountainproject.com/assets/photos/climb/1_smallMed_2_topo.jpg?cache=3"
     assert photo_kind(url) == "topo" and photo_kind(url.replace("_topo", "")) == "photo"
     assert sized_url(url, "medium") == "https://mountainproject.com/assets/photos/climb/1_medium_2_topo.jpg"
+
+
+def test_pack_order_neighbours_and_naip_tiles() -> None:
+    import pandas as pd
+
+    from mountainproject.pack.builder import _naip_url, assign_order, mark_coordinate_outliers, tile_xy
+
+    areas = pd.DataFrame([{
+        "route_urls": ["u/b", "u/a", "u/c"], "child_area_urls": ["w/2", "w/1"],
+    }])
+    routes = [{"url": f"u/{k}", "n": k, "area": "A"} for k in "abc"]
+    walls = [{"url": "w/1", "n": "one", "parent": "P"}, {"url": "w/2", "n": "two", "parent": "P"}]
+    assign_order(walls, routes, areas)
+    assert [r["n"] for r in sorted(routes, key=lambda r: r["ord"])] == ["b", "a", "c"]  # page order, not alphabetical
+    assert [w["n"] for w in sorted(walls, key=lambda w: w["ord"])] == ["two", "one"]
+
+    rows = [{"lat": 36.0 + i * 0.001, "lon": -115.4} for i in range(10)] + [{"lat": 25.0, "lon": -77.0}]
+    assert mark_coordinate_outliers([], rows) == 1 and rows[-1]["lat"] is None and rows[0]["lat"] is not None
+
+    x, y = tile_xy(34.3081, -116.8786, 18)
+    url = _naip_url(18, x, y)
+    assert "USGSNAIPImagery" in url and "bboxSR=3857" in url and "size=256,256" in url
+
+
+def test_terrarium_encoding_roundtrip():
+    import numpy as np
+
+    from mountainproject.pack.builder import terrarium_png
+
+    import io
+    from PIL import Image
+
+    elev = np.array([[0.0, 1234.5], [-12.25, 2499.125]], dtype="float32")
+    a = np.array(Image.open(io.BytesIO(terrarium_png(elev))), dtype="float32")
+    decoded = a[..., 0] * 256 + a[..., 1] + a[..., 2] / 256 - 32768
+    assert np.allclose(decoded, elev)
