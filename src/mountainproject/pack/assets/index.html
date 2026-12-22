@@ -4,13 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Crag pack</title>
+<title>Crag Finder</title>
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div id="map"></div>
+<div id="statusbg"></div>
 
 <div id="topbar">
   <div id="search">
@@ -18,19 +19,16 @@
     <input id="q" type="search" placeholder="Search routes" autocomplete="off">
   </div>
   <button id="filterBtn" class="pill" type="button">Filters<span id="badge" hidden></span></button>
+  <button id="packBtn" class="pill" type="button" aria-label="Choose pack" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5L3 7.5 12 3z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg></button>
   <select id="basemap" class="pill" aria-label="Map style"></select>
 </div>
 
-<div id="levels" class="seg floating">
-  <button data-level="groups" type="button">Groups</button>
-  <button data-level="walls" type="button">Walls</button>
-  <button data-level="routes" type="button">Climbs</button>
-</div>
-<label id="autoZoom" class="devtoggle"><input type="checkbox" checked> Auto by zoom <small>(dev)</small></label>
+<div id="packMenu" hidden></div>
 <div id="map3d" hidden></div>
 <button id="btn3d" class="fab" type="button" aria-label="3D view"><b>3D</b></button>
 <button id="btnTrails" class="fab on" type="button" aria-label="Show trails" title="Trails"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 19c4 0 3-6 8-6s4-6 8-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="3 3" stroke-linecap="round"/></svg></button>
 <button id="btnLabels" class="fab on" type="button" aria-label="Show labels" title="Labels"><b>Aa</b></button>
+<button id="compass" class="fab" type="button" aria-label="Reset to north" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><g id="needle"><path d="M12 3 16 12H8z" fill="#d93025" stroke="none"/><path d="M12 21 8 12h8z" fill="currentColor" stroke="none" opacity=".55"/></g><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button>
 <button id="locate" class="fab" type="button" aria-label="My location">
   <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 8a4 4 0 100 8 4 4 0 000-8zm8.9 3A9 9 0 0013 3.1V1h-2v2.1A9 9 0 003.1 11H1v2h2.1A9 9 0 0011 20.9V23h2v-2.1A9 9 0 0020.9 13H23v-2h-2.1zM12 19a7 7 0 110-14 7 7 0 010 14z" fill="currentColor"/></svg>
 </button>
@@ -39,6 +37,7 @@
   <div class="ap-head">
     <button id="apBack" class="icon" type="button" aria-label="Back">&#8249;</button>
     <div class="ap-title"><div id="apCrumbs"></div><h1 id="apTitle"></h1></div>
+    <button id="apStar" class="star" type="button" aria-label="Star">☆</button>
     <button id="apMap" class="pill" type="button">On map</button>
   </div>
   <div id="apTabs" class="seg"></div>
@@ -46,23 +45,24 @@
 </section>
 
 <section id="panel" hidden>
-  <header><h1 id="title"></h1><span id="count"></span></header>
+  <div id="bTabs" class="seg"></div>
+  <div id="bScope" hidden></div>
   <div id="list"></div>
+  <div id="multiBar" hidden><button id="multiCancel" class="ghost" type="button">Cancel</button><button id="multiGo" class="primary" type="button"></button></div>
 </section>
 
 <nav id="nav">
-  <button data-view="map" class="on">Map</button>
-  <button data-view="walls">Walls</button>
-  <button data-view="routes">Routes</button>
-  <button data-view="topo">Topos</button>
-  <button data-view="photo">Photos</button>
+  <button data-view="map" class="on" aria-label="Map"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/></svg></button>
+  <button data-view="browse" aria-label="Browse and search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg></button>
+  <button data-view="stars" aria-label="Starred"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/></svg></button>
+  <button data-view="log" aria-label="Log"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01" stroke-width="3"/></svg></button>
+  <button data-view="settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
 </nav>
 
 <div id="scrim" hidden></div>
 <section id="filterSheet" class="sheet" hidden>
   <div class="grab"></div>
   <h2>Filters</h2>
-  <label class="field" id="packField" hidden>Pack<select id="pack"></select></label>
   <label class="field">Area<select id="area"></select></label>
   <div class="field"><span>Type</span><div id="types" class="chips"></div></div>
   <div class="field"><span>Rope grade</span><div class="range"><select id="ymin"></select><i>to</i><select id="ymax"></select></div></div>
@@ -75,8 +75,10 @@
 
 <section id="detail" class="sheet" hidden></section>
 <div id="viewer" hidden></div>
+<section id="logForm" hidden></section>
 
 <script src="vendor/leaflet/leaflet.js"></script>
+<script src="vendor/leaflet-rotate/leaflet-rotate.js"></script>
 <script src="vendor/maplibre/maplibre-gl.js"></script>
 <script src="data.js" onerror="this.remove()"></script>
 <script src="enrich.js" onerror="this.remove()"></script>

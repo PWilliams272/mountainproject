@@ -528,6 +528,61 @@ def download_trails(data: dict[str, Any], out_dir: Path) -> dict[str, int]:
     return {"lines": len(lines), "points": len(points)}
 
 
+PADUS_URL = "https://services.arcgis.com/v01gqwM5QqNysAAi/ArcGIS/rest/services/PADUS_Protected_Areas_National/FeatureServer/0/query"
+# National and state parks and monuments, conservation and recreation areas, national forests, wilderness, wildlife
+# refuges, state parks, and the land where access is restricted (military, tribal).
+BOUNDARY_TYPES = ("NP", "NM", "NCA", "NRA", "NF", "NG", "WA", "WSA", "ACEC", "NWR", "RNA", "SP", "SRA", "SCA", "SW", "MIL", "TRIBL")
+
+
+def _rings(geometry: dict[str, Any]) -> list[list[list[float]]]:
+    polys = geometry["coordinates"] if geometry["type"] == "MultiPolygon" else [geometry["coordinates"]]
+    return [[[round(y, 4), round(x, 4)] for x, y in ring] for poly in polys for ring in poly]
+
+
+def download_boundaries(data: dict[str, Any], out_dir: Path) -> dict[str, int]:
+    """Fetch protected-area and restricted-land boundaries from USGS PAD-US (public domain) as ``boundaries.js``.
+
+    Only the types in ``BOUNDARY_TYPES`` that touch the pack's bounding box; simplified on the server (about 20 m for
+    ordinary areas, 100 m for very large ones such as national forests) so the file stays small.
+    """
+    box = trail_bbox(data, pad_deg=0.03)
+    if box is None:
+        return {}
+    south, west, north, east = box
+    types = ",".join(f"'{t}'" for t in BOUNDARY_TYPES)
+    features: dict[str, dict[str, Any]] = {}
+    for where, offset in ((f"Des_Tp IN ({types}) AND GIS_Acres < 300000", 0.0002), (f"Des_Tp IN ({types}) AND GIS_Acres >= 300000", 0.001)):
+        params = {
+            "where": where, "geometry": f"{west},{south},{east},{north}", "geometryType": "esriGeometryEnvelope", "inSR": "4326",
+            "spatialRel": "esriSpatialRelIntersects", "outFields": "Unit_Nm,Des_Tp,Mang_Name,GIS_Acres", "outSR": "4326",
+            "maxAllowableOffset": offset, "geometryPrecision": 4, "returnGeometry": "true", "f": "geojson",
+        }
+        response = None
+        for attempt in range(3):
+            try:
+                response = requests.get(PADUS_URL, params=params, headers={"User-Agent": USER_AGENT}, timeout=120)
+                response.raise_for_status()
+                break
+            except requests.RequestException:
+                response = None
+                time.sleep(5 * (attempt + 1))
+        if response is None:
+            return {"error": 1}
+        for feature in response.json().get("features", []):
+            props, geometry = feature["properties"], feature.get("geometry")
+            if not geometry or geometry["type"] not in {"Polygon", "MultiPolygon"}:
+                continue
+            if int(props.get("GIS_Acres") or 0) < 200:  # slivers and tiny reserves just clutter the map
+                continue
+            key = f"{props['Des_Tp']}|{props['Unit_Nm']}"
+            if key in features:  # the same unit can come back in several pieces
+                features[key]["p"].extend(_rings(geometry))
+                continue
+            features[key] = {"n": props["Unit_Nm"], "t": props["Des_Tp"], "m": props["Mang_Name"], "a": int(props.get("GIS_Acres") or 0), "p": _rings(geometry)}
+    (out_dir / "boundaries.js").write_text("window.BOUNDARIES = " + json.dumps(list(features.values()), separators=(",", ":")) + ";\n", encoding="utf-8")
+    return {"areas": len(features), "points": sum(len(r) for f in features.values() for r in f["p"])}
+
+
 def write_pack(data: dict[str, Any], out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     for item in ASSETS.iterdir():
@@ -547,11 +602,42 @@ def write_pack(data: dict[str, Any], out_dir: Path) -> None:
     data["tileMaxNative"] = MAX_NATIVE_ZOOM
     data["naipMaxZoom"] = NAIP_MAX_ZOOM
     data["hasTrails"] = (out_dir / "trails.js").exists()
+    data["hasBoundaries"] = (out_dir / "boundaries.js").exists()
     data["demMaxZoom"] = 16 if any((out_dir / "tiles" / "dem" / "16").glob("*/*.png")) else 14
     (out_dir / "data.js").write_text(
         "window.PACK = " + json.dumps(data, separators=(",", ":"), allow_nan=False) + ";\n",
         encoding="utf-8",
     )
+    write_pack_meta(out_dir, data)
+
+
+def write_pack_meta(out_dir: Path, data: dict[str, Any] | None = None, label: str | None = None) -> dict[str, Any]:
+    """Write ``meta.json``: a tiny summary (label, extent, counts) so the app can place every pack on the overview map
+    without loading each pack's multi-megabyte ``data.js``."""
+    if data is None:
+        text = (out_dir / "data.js").read_text(encoding="utf-8")
+        data = json.loads(text[text.index("{") : text.rindex("};") + 1])
+    pts = [(r["lat"], r["lon"]) for r in data["routes"] if r.get("lat") is not None and r.get("lon") is not None]
+    pts += [(a["lat"], a["lon"]) for a in data["areas"] if a.get("lat") is not None and a.get("lon") is not None]
+    if not pts:
+        raise ValueError("pack has no positioned routes or areas")
+    lats, lons = [p[0] for p in pts], [p[1] for p in pts]
+    root_name = data["root"]["name"]
+    previous = out_dir / "meta.json"
+    if label is None and previous.exists():  # keep a label that was set by hand
+        label = json.loads(previous.read_text(encoding="utf-8")).get("label")
+    default_label = root_name.removesuffix(" Climbing").removesuffix(" NCA").strip()
+    meta = {
+        "name": out_dir.name,
+        "label": label or default_label,
+        "root": root_name,
+        "bounds": [min(lats), min(lons), max(lats), max(lons)],
+        "center": [(min(lats) + max(lats)) / 2, (min(lons) + max(lons)) / 2],
+        "routes": len(data["routes"]),
+        "walls": sum(1 for a in data["areas"] if a.get("lat") is not None),
+    }
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
+    return meta
 
 
 def apply_profile(data: dict[str, Any], profile: str, photos_per_route: int = 2) -> None:
@@ -579,6 +665,7 @@ def build_pack(
     delay: float = 0.2,
     tiles: bool = True,
     trails: bool = True,
+    boundaries: bool = True,
     hires_terrain: bool = True,
 ) -> dict[str, Any]:
     data = collect_pack_data(area_identifiers, name)
@@ -589,7 +676,8 @@ def build_pack(
     if tiles and hires_terrain and profile != "slim":
         tile_stats["dem_hires"] = download_dem_hires(data, out_dir, delay=delay)
     trail_stats = download_trails(data, out_dir) if trails else {}
+    boundary_stats = download_boundaries(data, out_dir) if boundaries else {}
     write_pack(data, out_dir)
     return {"root": data["root"]["name"], "areas": len(data["areas"]), "routes": len(data["routes"]),
             "photos": len(data["photos"]), "topos": sum(p["kind"] == "topo" for p in data["photos"]),
-            "comments": len(data["comments"]), "download": stats, "tiles": tile_stats, "trails": trail_stats}
+            "comments": len(data["comments"]), "download": stats, "tiles": tile_stats, "trails": trail_stats, "boundaries": boundary_stats}

@@ -1,11 +1,31 @@
-function start(P, BASE, packNames, currentPack) {
+function start(P, BASE, packNames, currentPack, packMeta) {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  // MP text uses single newlines as paragraph breaks and also inside sentences (around links and bold text).
+  // Join lines that continue a sentence, keep the rest as short paragraphs; the words themselves are untouched.
+  function prose(t) {
+    const out = []; let blank = true;
+    String(t ?? "").replace(/\r/g, "").split("\n").forEach((raw) => {
+      const l = raw.trim(); if (!l) { blank = true; return; }
+      const prev = out[out.length - 1];
+      if (!blank && prev !== undefined) {
+        if (/\($/.test(prev) || /^[,.;:)\]]/.test(l)) { out[out.length - 1] = prev + l; blank = false; return; }
+        if ((!/[.!?:;"\u201d)\]]$/.test(prev) && /^[a-z(\[]/.test(l)) || /[,\u2013\u2014/-]$/.test(prev)) { out[out.length - 1] = prev + " " + l; return; }
+      }
+      out.push(l); blank = false;
+    });
+    return out.map((p) => `<p>${esc(p).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>')}</p>`).join("");
+  }
+  const AVC = ["#3e63dd", "#30a46c", "#e5484d", "#8e4ec6", "#d98b1b", "#0e9aa7"];
+  const avatarColor = (n) => { let h = 0; for (const ch of String(n || "?")) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return AVC[h % AVC.length]; };
+  const commentsHtml = (list) => `<div class="comments">${list.map((c, i) => `<div class="cm${i >= 8 ? " late" : ""}"><span class="av" style="background:${avatarColor(c.by)}">${esc((String(c.by || "?").trim().charAt(0) || "?").toUpperCase())}</span><div class="cm-main"><div class="cm-head"><b>${esc(c.by)}</b><small>${esc(c.at)}</small></div><div class="cm-body prose clamp">${prose(c.body)}</div></div></div>`).join("")}${list.length > 8 ? `<button type="button" class="more" data-allcm>Show all ${list.length} comments</button>` : ""}</div>`;
+  function wireComments(el) {
+    el.querySelectorAll(".cm-body.clamp:not(.over)").forEach((b) => { if (b.offsetParent && b.scrollHeight > b.clientHeight + 4) { b.classList.add("over"); const m = document.createElement("button"); m.type = "button"; m.className = "cm-more"; m.textContent = "Read more"; m.onclick = () => { b.classList.remove("clamp", "over"); m.remove(); }; b.after(m); } });
+    el.querySelectorAll("[data-allcm]").forEach((b) => (b.onclick = () => { const box = b.parentElement; box.classList.add("all"); b.remove(); wireComments(box); }));
+  }
   const COLORS = { Sport: "#e5484d", Trad: "#3e63dd", TR: "#30a46c", Boulder: "#8e4ec6", Other: "#889096" };
   const color = (r) => COLORS[(r.types || []).find((t) => COLORS[t]) || "Other"];
   const short = (n) => String(n).replace(/ (Rock |Boulder(ing|s)? )?Climbing$/, "");
-
-  $("title").textContent = short(P.root.name);
 
   // ---------- indexes
   const areaById = Object.fromEntries(P.areas.map((a) => [a.id, a]));
@@ -51,6 +71,46 @@ function start(P, BASE, packNames, currentPack) {
     if (rs.length) wallPos[a.id] = [rs.reduce((s, r) => s + r.lat, 0) / rs.length, rs.reduce((s, r) => s + r.lon, 0) / rs.length];
   });
 
+  // ---------- stars (saved on the phone, per pack): "r:<id>" for routes, "a:<id>" for walls and areas
+  // ---------- settings (typical app preferences, saved on the phone)
+  let SET = { theme: "system", units: "imperial", bounds: "on" };
+  try { Object.assign(SET, JSON.parse(localStorage.getItem("settings") || "{}")); } catch (e) { /* keep defaults */ }
+  function applySettings() { if (SET.theme === "system") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = SET.theme; }
+  applySettings();
+  const fmtLen = (ft) => SET.units === "metric" ? `${Math.round(ft * 0.3048)} m` : `${ft} ft`;
+  const starKey = "stars:" + (currentPack || P.root.name);
+  let saved = []; try { saved = JSON.parse(localStorage.getItem(starKey) || "[]"); } catch (e) { /* ignore */ }
+  const starred = new Set(saved);
+  const hotArea = (id) => { for (let a = areaById[id]; a; a = areaById[a.parent]) if (starred.has("a:" + a.id)) return true; return false; };
+  const starBtn = (k) => `<button type="button" class="star${starred.has(k) ? " on" : ""}" data-star="${k}" aria-label="Star">${starred.has(k) ? "\u2605" : "\u2606"}</button>`;
+  function toggleStar(k) {
+    starred.has(k) ? starred.delete(k) : starred.add(k);
+    localStorage.setItem(starKey, JSON.stringify([...starred]));
+    const on = starred.has(k); queueStar(k, on);
+    document.querySelectorAll(`[data-star="${k}"]`).forEach((b) => { b.classList.toggle("on", on); b.textContent = on ? "\u2605" : "\u2606"; const row = b.closest(".row"); if (row) row.classList.toggle("starred", on); });
+    redraw();
+  }
+
+  // ---------- ticks: who is logging
+  const PEOPLE = ["Peter", "Celina"];
+  let LOG = []; try { LOG = JSON.parse(localStorage.getItem("log") || "[]"); } catch (e) { /* ignore */ }
+  let logPerson = localStorage.getItem("logPerson"); if (!PEOPLE.includes(logPerson)) logPerson = "Peter";
+  let logViewPerson = logPerson;
+  const tickState = (rid) => { const es = LOG.filter((e) => e.route === rid && e.person === logPerson); return es.some((e) => e.sent) ? "sent" : es.length ? "tried" : ""; };
+  const tickBtn = (rid) => `<button type="button" class="tick${tickState(rid) ? " " + tickState(rid) : ""}" data-tick="${rid}" aria-label="Log">\u2713</button>`;
+
+  // ---------- terminology: Area (a canyon or sector holding many walls) > Wall (a crag, cliff or boulder with routes) > Route.
+  // The area level is the shallowest level of the tree that splits the walls into at least 6 groups.
+  const pathOf = (id) => { const p = []; for (let a = areaById[id]; a; a = areaById[a.parent]) p.unshift(a); return p; };
+  const wallsAll = P.areas.filter(isWall);
+  let AREA_DEPTH = 1;
+  for (let d = 1; d <= 6; d++) { const s = new Set(wallsAll.map((w) => (pathOf(w.id)[d] || {}).id).filter(Boolean)); if (s.size >= 6) { AREA_DEPTH = d; break; } }
+  const areaOf = {}, wallsOfArea = {};
+  wallsAll.forEach((w) => { const p = pathOf(w.id); areaOf[w.id] = (p[AREA_DEPTH] || p[p.length - 1]).id; (wallsOfArea[areaOf[w.id]] ||= []).push(w); });
+  const areaIds = Object.keys(wallsOfArea);
+  let scope = []; // areas the Browse tabs are limited to; empty means everywhere
+  const inScope = (id) => !scope.length || scope.some((s) => inArea(id, s));
+
   // ---------- filter controls
   const gradeLabels = (sys) => {
     const m = new Map();
@@ -84,6 +144,10 @@ function start(P, BASE, packNames, currentPack) {
       b.classList.toggle("on"); b.classList.contains("on") ? styleOn.add(b.dataset.st) : styleOn.delete(b.dataset.st); refresh(false);
     };
   }
+  // photo order: drawn topos, then labelled walls, then plain walls, then other, climber shots last. Nothing is hidden.
+  const RANK = { topo: 0, labelled_wall: 1, wall: 2, other: 3, climber: 4 };
+  const photoRank = (p) => { const l = (EN.photos || {})[p.id]; return p.kind === "topo" ? 0 : l in RANK ? RANK[l] : 2.5; };
+  const ranked = (items) => items.map((p, i) => [p, i]).sort((a, b) => photoRank(a[0]) - photoRank(b[0]) || a[1] - b[1]).map((x) => x[0]);
   const routeTags = (r) => ((EN.routes[r.id] || {}).t || []).map((x) => x[0]);
   let minStars = 0;
   $("stars").innerHTML = [[0, "Any"], [2, "2+"], [3, "3+"], [3.5, "3.5+"], [4, "4+"]].map(([v, l]) => `<button type="button" class="chip${v === 0 ? " on" : ""}" data-s="${v}">${l}${v ? " ★" : ""}</button>`).join("");
@@ -122,7 +186,7 @@ function start(P, BASE, packNames, currentPack) {
   }
 
   // ---------- map
-  const map = L.map("map", { preferCanvas: true, zoomControl: false, attributionControl: true, maxZoom: 21, zoomSnap: 0.5 });
+  const map = L.map("map", { minZoom: 5, rotate: true, touchRotate: true, rotateControl: false, bearing: 0, preferCanvas: true, zoomControl: false, attributionControl: true, maxZoom: 21, zoomSnap: 0.5 });
   const NATIVE = P.tileMaxNative || 16, NAIP = P.naipMaxZoom || 18;
   const blank = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
   const tiles = (name, o) => L.tileLayer(`${BASE}tiles/${name}/{z}/{x}/{y}.jpg`, { minZoom: 8, maxNativeZoom: NATIVE, maxZoom: 21, errorTileUrl: blank, attribution: "USGS The National Map", ...o });
@@ -140,37 +204,115 @@ function start(P, BASE, packNames, currentPack) {
   if (P.hasTrails) map.attributionControl.addAttribution("Trails © OpenStreetMap contributors");
   map.on("click", () => { if (!$("detail").hidden) closeDetail(); });
 
-  const trailLayer = L.layerGroup().addTo(map), routeLayer = L.layerGroup().addTo(map), labelLayer = L.layerGroup().addTo(map), meLayer = L.layerGroup().addTo(map);
-  let m3 = null, selected = null, view = "map", manualLevel = "routes", autoZoom = true, lastVisible = [], lastPos = new Map();
+  // ---------- back gesture: every overlay (3D, list tab, wall page, route sheet, filters, photo) is a layer.
+  // In the Android app (Capacitor App plugin) the system back gesture closes the topmost layer and only exits when
+  // none is open. In a plain browser, one history entry is kept while any layer is open instead.
+  const layers = []; let guard = false, selfBack = false;
+  const BackApp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+  function pushLayer(name, close) {
+    const i = layers.findIndex((l) => l.name === name); if (i >= 0) layers.splice(i, 1);
+    layers.push({ name, close });
+    if (!BackApp && !guard) { history.pushState({ g: 1 }, ""); guard = true; }
+  }
+  function dropLayer(name) {
+    const i = layers.findIndex((l) => l.name === name); if (i < 0) return;
+    layers.splice(i, 1);
+    if (!BackApp && !layers.length && guard && !selfBack) { selfBack = true; history.back(); }
+  }
+  if (BackApp) BackApp.addListener("backButton", () => { const l = layers.pop(); if (l) l.close(); else BackApp.exitApp(); });
+  else window.addEventListener("popstate", () => {
+    guard = false;
+    if (selfBack) selfBack = false; else { const l = layers.pop(); if (l) l.close(); }
+    if (layers.length && !guard) { history.pushState({ g: 1 }, ""); guard = true; }
+  });
 
-  // Level of detail: groups of walls -> walls -> individual climbs. Chosen from zoom when "auto" is on.
+  const GOLD = "#f5b301";
+  const bndLayer = L.layerGroup().addTo(map), bndLabels = L.layerGroup().addTo(map), trailLayer = L.layerGroup().addTo(map), routeLayer = L.layerGroup().addTo(map), labelLayer = L.layerGroup().addTo(map), meLayer = L.layerGroup().addTo(map);
+  let m3 = null, selected = null, view = "map", lastVisible = [], lastPos = new Map();
+
+  // Level of detail: groups of walls -> walls -> individual climbs, chosen from the zoom.
+  // two-finger twist rotates the flat map; the compass shows when it is turned and snaps back to north
+  const compass = $("compass"), needle = $("needle");
+  const onRotate = () => { const b = map.getBearing ? map.getBearing() : 0, d = ((b % 360) + 360) % 360; compass.hidden = d < 0.5 || d > 359.5 || !!m3; needle.style.transformOrigin = "12px 12px"; needle.style.transform = `rotate(${-b}deg)`; };
+  map.on("rotate", onRotate); compass.onclick = () => { map.setBearing(0); onRotate(); };
   const LEVEL_ZOOM = { walls: 15, routes: 17 };
-  const level = (zoom) => { if (!autoZoom) return manualLevel; const z = zoom ?? (m3 ? m3.getZoom() + 1 : map.getZoom()); return z >= LEVEL_ZOOM.routes ? "routes" : z >= LEVEL_ZOOM.walls ? "walls" : "groups"; };
+  // Overview: zoomed far out, each loaded pack is one pill on the map. Tap one to go to that pack.
+  const PACK_ZOOM = 10;
+  const PM = (() => {
+    const list = (packMeta || []).filter(Boolean);
+    if (!list.some((m) => m.name === currentPack)) { // the open pack describes itself
+      const pts = P.routes.filter((r) => r.lat != null).map((r) => [r.lat, r.lon]);
+      if (pts.length) { const la = pts.map((p) => p[0]), lo = pts.map((p) => p[1]); list.push({ name: currentPack || "", label: short(P.root.name).replace(/ NCA$/, ""), bounds: [Math.min(...la), Math.min(...lo), Math.max(...la), Math.max(...lo)], center: [(Math.min(...la) + Math.max(...la)) / 2, (Math.min(...lo) + Math.max(...lo)) / 2], routes: P.routes.length }); }
+    }
+    return list;
+  })();
+  const level = (zoom) => { if (zoom === undefined && !m3 && PM.length && map.getZoom() < PACK_ZOOM) return "packs"; const z = zoom ?? (m3 ? m3.getZoom() + 1 : map.getZoom()); return z >= LEVEL_ZOOM.routes ? "routes" : z >= LEVEL_ZOOM.walls ? "walls" : "groups"; };
   const groupMap = {}; // sector id -> its walls
   P.areas.filter((a) => isWall(a) && wallPos[a.id]).forEach((w) => { const g = w.parent && areaById[w.parent] ? w.parent : w.id; (groupMap[g] ||= []).push(w); });
   const groups = Object.entries(groupMap).map(([id, walls]) => {
     const pts = walls.map((w) => wallPos[w.id]);
     return { id, walls, n: short(areaById[id].n), pos: [pts.reduce((s, q) => s + q[0], 0) / pts.length, pts.reduce((s, q) => s + q[1], 0) / pts.length], routes: walls.reduce((s, w) => s + routesByArea[w.id].length, 0) };
   });
-  function syncLevelUI() {
-    const l = level();
-    document.querySelectorAll("#levels button").forEach((b) => { b.classList.toggle("on", b.dataset.level === l); b.disabled = autoZoom; });
+  // ---------- land boundaries (USGS PAD-US): parks, conservation areas, wilderness, forests, and restricted land
+  const BSTYLE = (t) => /^(MIL|TRIBL)$/.test(t) ? { color: "#b3261e", fill: 0.08, dash: null, w: 2 }
+    : /^(WA|WSA)$/.test(t) ? { color: "#2d6a2d", fill: 0, dash: "8 5", w: 2.5 }
+    : /^(NF|NG)$/.test(t) ? { color: "#7a8f2a", fill: 0, dash: "2 7", w: 2.5 }
+    : /^(ACEC|RNA)$/.test(t) ? { color: "#a07a2c", fill: 0, dash: "1 6", w: 2.5 }
+    : { color: "#0f7b5f", fill: 0.05, dash: null, w: 2.5 };
+  const BKIND = { NP: "National park", NM: "National monument", NCA: "National conservation area", NRA: "National recreation area", NF: "National forest", NG: "National grassland", WA: "Wilderness", WSA: "Wilderness study area", ACEC: "Area of critical environmental concern", NWR: "Wildlife refuge", RNA: "Research natural area", SP: "State park", SRA: "State recreation area", SCA: "State conservation area", SW: "State wildlife area", MIL: "Military land", TRIBL: "Tribal land" };
+  function drawBoundaries() {
+    bndLayer.clearLayers(); bndLabels.clearLayers();
+    const B = window.BOUNDARIES; if (!B || SET.bounds !== "on") return;
+    B.forEach((f) => {
+      const s = BSTYLE(f.t);
+      L.polygon(f.p, { color: s.color, weight: s.w, opacity: 0.85, dashArray: s.dash, fillColor: s.color, fillOpacity: s.fill, interactive: false, smoothFactor: 1.5 }).addTo(bndLayer);
+      let best = f.p[0]; f.p.forEach((r) => { if (r.length > best.length) best = r; });
+      const la = best.map((q) => q[0]), lo = best.map((q) => q[1]);
+      L.marker([(Math.min(...la) + Math.max(...la)) / 2, (Math.min(...lo) + Math.max(...lo)) / 2], { icon: L.divIcon({ className: "", html: `<div class="bnd-lbl" style="color:${s.color}">${esc(f.n)}<small>${esc(BKIND[f.t] || "")}</small></div>`, iconSize: [0, 0] }), interactive: false, zIndexOffset: -1000 }).addTo(bndLabels);
+    });
+    bndLabelsVisible();
+  }
+  const bndLabelsVisible = () => { const z = map.getZoom(); (z >= 9 && z <= 15 ? map.addLayer : map.removeLayer).call(map, bndLabels); };
+  map.on("zoomend", bndLabelsVisible);
+  if (P.hasBoundaries) { const s = document.createElement("script"); s.src = BASE + "boundaries.js"; s.onload = drawBoundaries; document.head.appendChild(s); }
+
+  // Red Rock has ~136,000 trail/road lines and 2,500 trail points. Drawing them all on every pan or zoom is what made the
+  // zoomed-out map lag, so only lines inside the view are drawn, and zoomed out only the longer ones (capped).
+  let trailIdx = null;
+  function prepTrails() {
+    const T = window.TRAILS; if (!T || trailIdx) return;
+    trailIdx = T.lines.map((l) => {
+      let a = 90, b = 180, c = -90, d = -180, len = 0;
+      for (let i = 0; i < l.c.length; i++) { const p = l.c[i]; if (p[0] < a) a = p[0]; if (p[0] > c) c = p[0]; if (p[1] < b) b = p[1]; if (p[1] > d) d = p[1]; if (i) len += Math.abs(p[0] - l.c[i - 1][0]) + Math.abs(p[1] - l.c[i - 1][1]); }
+      return { l, a, b, c, d, len: len * 100000 }; // metres, roughly
+    }).sort((x, y) => y.len - x.len);
   }
   function drawTrails() {
     trailLayer.clearLayers();
-    const T = window.TRAILS; if (!T) return;
-    const approach = level() !== "routes";
-    T.lines.forEach((l) => L.polyline(l.c, l.k === "road"
-      ? { color: "#9aa0a6", weight: approach ? 3 : 2, opacity: 0.8, interactive: false }
-      : { color: approach ? "#c2570c" : "#b9711f", weight: approach ? 3 : 2, opacity: 0.9, dashArray: "6 4", interactive: false }).addTo(trailLayer));
-    T.points.forEach((p) => L.marker([p.lat, p.lon], { icon: L.divIcon({ className: "", html: `<div class="poi ${p.k}">${p.k === "parking" ? "P" : "TH"}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(trailLayer));
+    const T = window.TRAILS; if (!T || level() === "packs") return; prepTrails();
+    const approach = level() !== "routes", z = map.getZoom(), bb = map.getBounds().pad(0.25);
+    const s = bb.getSouth(), w = bb.getWest(), n = bb.getNorth(), e = bb.getEast();
+    const minLen = z >= 16 ? 0 : z >= 15 ? 60 : z >= 14 ? 200 : z >= 13 ? 500 : 1500, cap = z >= 15 ? 6000 : 2500;
+    let drawn = 0;
+    for (const t of trailIdx) {
+      if (t.len < minLen) break; // sorted longest first
+      if (t.c < s || t.a > n || t.d < w || t.b > e) continue;
+      const l = t.l;
+      L.polyline(l.c, l.k === "road"
+        ? { color: "#9aa0a6", weight: approach ? 3 : 2, opacity: 0.8, interactive: false, smoothFactor: 2 }
+        : { color: approach ? "#c2570c" : "#b9711f", weight: approach ? 3 : 2, opacity: 0.9, dashArray: "6 4", interactive: false, smoothFactor: 2 }).addTo(trailLayer);
+      if (++drawn >= cap) break;
+    }
+    if (z >= 13) { let k = 0; for (const p of T.points) { if (p.lat < s || p.lat > n || p.lon < w || p.lon > e) continue;
+      L.marker([p.lat, p.lon], { icon: L.divIcon({ className: "", html: `<div class="poi ${p.k}">${p.k === "parking" ? "P" : "TH"}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(trailLayer); if (++k >= 250) break; } }
   }
+  let trailTimer = 0; const scheduleTrails = () => { clearTimeout(trailTimer); trailTimer = setTimeout(() => { if (showTrails && window.TRAILS) drawTrails(); }, 120); };
   let showTrails = localStorage.getItem("showTrails") !== "0", showLabels = localStorage.getItem("showLabels") !== "0";
   function applyToggles() {
     document.body.classList.toggle("no-labels", !showLabels);
     $("btnTrails").classList.toggle("on", showTrails); $("btnLabels").classList.toggle("on", showLabels);
     $("btnTrails").hidden = !P.hasTrails;
-    if (showTrails) trailLayer.addTo(map); else map.removeLayer(trailLayer);
+    if (showTrails) { trailLayer.addTo(map); if (window.TRAILS) drawTrails(); } else map.removeLayer(trailLayer);
     if (typeof m3 !== "undefined" && m3 && m3.getLayer("trails")) m3.setLayoutProperty("trails", "visibility", showTrails ? "visible" : "none");
   }
   $("btnTrails").onclick = () => { showTrails = !showTrails; localStorage.setItem("showTrails", showTrails ? "1" : "0"); applyToggles(); };
@@ -196,21 +338,22 @@ function start(P, BASE, packNames, currentPack) {
   }
   function drawRoutes() {
     routeLayer.clearLayers();
-    const lv = level(); syncLevelUI();
+    const lv = level();
     if (lv !== "routes") { // wall or group level: no individual climbs
       lastPos = new Map();
+      if (lv === "packs") return; // pack pills are drawn with the labels
       const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#1f5c43";
       if (lv === "walls") P.areas.filter((a) => isWall(a) && wallPos[a.id]).forEach((a) =>
-        L.circleMarker(wallPos[a.id], { radius: 7, color: "#fff", weight: 2, fillColor: accent, fillOpacity: 1, bubblingMouseEvents: false }).on("click", () => openArea(a.id)).addTo(routeLayer));
-      else groups.forEach((g) => L.circleMarker(g.pos, { radius: 6 + Math.min(10, Math.sqrt(g.routes)), color: "#fff", weight: 2, fillColor: accent, fillOpacity: 0.9, bubblingMouseEvents: false })
+        L.circleMarker(wallPos[a.id], hotArea(a.id) ? { radius: 9, color: "#fff", weight: 2, fillColor: GOLD, fillOpacity: 1, bubblingMouseEvents: false } : { radius: 7, color: "#fff", weight: 2, fillColor: accent, fillOpacity: 1, bubblingMouseEvents: false }).on("click", () => openArea(a.id)).addTo(routeLayer));
+      else groups.forEach((g) => L.circleMarker(g.pos, { radius: 6 + Math.min(10, Math.sqrt(g.routes)), color: g.walls.some((w) => hotArea(w.id)) ? GOLD : "#fff", weight: g.walls.some((w) => hotArea(w.id)) ? 4 : 2, fillColor: accent, fillOpacity: 0.9, bubblingMouseEvents: false })
         .on("click", () => map.fitBounds(L.latLngBounds(g.walls.map((w) => wallPos[w.id])).pad(0.5), { maxZoom: 18 })).addTo(routeLayer));
       return;
     }
     lastPos = layoutStacks(lastVisible);
     const z = map.getZoom(), radius = z >= 18 ? 8 : z >= 16 ? 6.5 : 5;
     lastVisible.forEach((r) => {
-      const sel = r.id === selected;
-      L.circleMarker(lastPos.get(r.id), { radius: sel ? radius + 3 : radius, color: sel ? "#111" : "#fff", weight: sel ? 3 : 1.5, fillColor: color(r), fillOpacity: 1, bubblingMouseEvents: false })
+      const sel = r.id === selected, hot = starred.has("r:" + r.id);
+      L.circleMarker(lastPos.get(r.id), { radius: sel ? radius + 3 : hot ? radius + 2 : radius, color: sel ? "#111" : hot ? GOLD : "#fff", weight: sel ? 3 : hot ? 4 : 1.5, fillColor: color(r), fillOpacity: 1, bubblingMouseEvents: false })
         .on("click", () => openRoute(r.id)).addTo(routeLayer);
     });
   }
@@ -227,10 +370,18 @@ function start(P, BASE, packNames, currentPack) {
       const pos = wallPos[a.id]; if (!pos) return;
       const text = short(a.n), w = text.length * 6.3 + 20, p = map.latLngToContainerPoint(pos);
       if (!free(p.x, p.y + 22, w)) return;
-      L.marker(pos, { icon: L.divIcon({ className: "", html: `<div class="${cls}">${esc(text)}</div>`, iconSize: [0, 0] }), keyboard: false, bubblingMouseEvents: false })
+      L.marker(pos, { icon: L.divIcon({ className: "", html: `<div class="${cls}${hotArea(a.id) ? " hot" : ""}">${hotArea(a.id) ? "\u2605 " : ""}${esc(text)}</div>`, iconSize: [0, 0] }), keyboard: false, bubblingMouseEvents: false })
         .on("click", () => openArea(a.id)).addTo(labelLayer);
     };
     const lv = level();
+    if (lv === "packs") {
+      PM.forEach((pk) => {
+        const cur = pk.name === currentPack;
+        L.marker(pk.center, { icon: L.divIcon({ className: "", html: `<div class="pack-pill${cur ? " cur" : ""}">${esc(pk.label || pk.name)}<small>${(pk.routes || 0).toLocaleString()} routes</small></div>`, iconSize: [0, 0] }), keyboard: false, bubblingMouseEvents: false })
+          .on("click", () => { if (cur) map.fitBounds([[pk.bounds[0], pk.bounds[1]], [pk.bounds[2], pk.bounds[3]]], { padding: [20, 20] }); else { localStorage.setItem("pack", pk.name); location.reload(); } }).addTo(labelLayer);
+      });
+      return;
+    }
     if (lv === "groups") {
       groups.sort((a, b) => b.routes - a.routes).forEach((g) => {
         const w = g.n.length * 7 + 50, p = map.latLngToContainerPoint(g.pos);
@@ -247,12 +398,12 @@ function start(P, BASE, packNames, currentPack) {
     {
       lastVisible.slice().sort((a, b) => (b.votes || 0) - (a.votes || 0)).forEach((r) => {
         const p = map.latLngToContainerPoint(lastPos.get(r.id)), text = r.n + (r.g ? "  " + r.g : ""), w = text.length * 6.3 + 16;
-        if (free(p.x + w / 2 + 10, p.y + 12, w)) L.marker(lastPos.get(r.id), { icon: L.divIcon({ className: "", html: `<div class="lbl route">${esc(text)}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(labelLayer);
+        if (free(p.x + w / 2 + 10, p.y + 12, w)) L.marker(lastPos.get(r.id), { icon: L.divIcon({ className: "", html: `<div class="lbl route${starred.has("r:" + r.id) ? " hot" : ""}">${starred.has("r:" + r.id) ? "\u2605 " : ""}${esc(text)}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(labelLayer);
       });
     }
   }
   const redraw = () => { if (m3) return render3D(); drawRoutes(); drawLabels(); };
-  map.on("zoomend", redraw); map.on("moveend", drawLabels);
+  map.on("zoomend", redraw); map.on("moveend", drawLabels); map.on("moveend", scheduleTrails);
 
   // ---------- 3D view: MapLibre with offline elevation tiles, same data and levels as the flat map
   const have3D = has("dem") && window.maplibregl;
@@ -272,7 +423,7 @@ function start(P, BASE, packNames, currentPack) {
       ...(has("topo") ? [{ id: "topo", type: "raster", source: "topo", layout: { visibility: "visible" } }] : []),
       ...(has("imagery") ? [{ id: "imagery", type: "raster", source: "imagery", layout: { visibility: "none" } }] : []),
       ...(has("naip") ? [{ id: "naip", type: "raster", source: "naip", layout: { visibility: "none" } }] : []),
-      { id: "dots", type: "circle", source: "pts", paint: { "circle-radius": ["get", "r"], "circle-color": ["get", "c"], "circle-stroke-color": "#fff", "circle-stroke-width": 1.5, "circle-pitch-alignment": "viewport" } },
+      { id: "dots", type: "circle", source: "pts", paint: { "circle-radius": ["get", "r"], "circle-color": ["get", "c"], "circle-stroke-color": ["case", ["==", ["get", "s"], 1], "#f5b301", "#fff"], "circle-stroke-width": ["case", ["==", ["get", "s"], 1], 3.5, 1.5], "circle-pitch-alignment": "viewport" } },
     ] };
   }
   function m3Basemap() {
@@ -289,18 +440,17 @@ function start(P, BASE, packNames, currentPack) {
     };
     const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#1f5c43";
     if (lv === "routes") {
-      lastVisible.forEach((r) => feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [r.lon, r.lat] }, properties: { id: r.id, r: r.id === selected ? 9 : 6, c: color(r) } }));
+      lastVisible.forEach((r) => feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [r.lon, r.lat] }, properties: { id: r.id, r: r.id === selected ? 9 : starred.has("r:" + r.id) ? 8 : 6, c: color(r), s: starred.has("r:" + r.id) ? 1 : 0 } }));
     } else if (lv === "walls") {
-      P.areas.filter((a) => isWall(a) && wallPos[a.id]).forEach((a) => mark(wallPos[a.id], esc(short(a.n)), "m3-pin", () => openArea(a.id)));
+      P.areas.filter((a) => isWall(a) && wallPos[a.id]).forEach((a) => mark(wallPos[a.id], (hotArea(a.id) ? "\u2605 " : "") + esc(short(a.n)), "m3-pin" + (hotArea(a.id) ? " hot" : ""), () => openArea(a.id)));
     } else {
       groups.forEach((g) => mark(g.pos, `${esc(g.n)} <small>${g.walls.length}</small>`, "m3-grp", () => m3.fitBounds(g.walls.reduce((b, w) => b.extend([wallPos[w.id][1], wallPos[w.id][0]]), new maplibregl.LngLatBounds()), { padding: 80, maxZoom: 16.5, pitch: 60 })));
     }
     m3.getSource("pts").setData({ type: "FeatureCollection", features: feats });
-    syncLevelUI();
   }
   function enter3D() {
     if (!have3D) return;
-    $("map3d").hidden = false; $("map").style.visibility = "hidden"; $("btn3d").classList.add("on");
+    $("map3d").hidden = false; $("map").style.visibility = "hidden"; $("btn3d").classList.add("on"); pushLayer("3d", exit3D);
     const c = map.getCenter(), z = Math.max(map.getZoom() - 1, 8);
     if (!m3) {
       maplibregl.setWorkerUrl(new URL("vendor/maplibre/maplibre-gl-csp-worker.js", location.href).href);
@@ -325,47 +475,122 @@ function start(P, BASE, packNames, currentPack) {
     const c = m3.getCenter(); map.setView([c.lat, c.lng], m3.getZoom() + 1, { animate: false });
     m3Markers.forEach((m) => m.remove()); m3Markers = [];
     m3.remove(); m3 = null; m3Ready = false;
-    $("map3d").hidden = true; $("map").style.visibility = ""; $("btn3d").classList.remove("on");
+    $("map3d").hidden = true; $("map").style.visibility = ""; $("btn3d").classList.remove("on"); dropLayer("3d");
     map.invalidateSize(); redraw();
   }
   $("btn3d").onclick = () => (m3 ? exit3D() : enter3D());
   $("basemap").addEventListener("change", m3Basemap);
 
   // ---------- generic pieces
-  const routeRow = (r, num, where, dim) => `<div class="row${dim ? " dim" : ""}" data-route="${r.id}">${num != null ? `<span class="num">${num}</span>` : ""}<span class="grade">${esc(r.g || "?")}</span><div class="meta"><div class="name">${esc(r.n)}</div><div class="sub">${where ? esc(where) : esc((r.types || []).join(" · ")) + (r.stars ? " · " + r.stars + "★" : "") + (r.votes ? " (" + r.votes + ")" : "")}</div></div><i class="dot" style="background:${color(r)}"></i></div>`;
-  const gallery = (items) => items.length ? `<div class="gallery">${items.map((p) => { const o = photoOwner(p); return `<figure data-photo="${p.id}"><img loading="lazy" src="${photoSrc(p)}"><figcaption>${esc(o ? o.n : "")}</figcaption></figure>`; }).join("")}</div>` : `<div class="empty">Nothing here.</div>`;
+  const routeRow = (r, num, where, dim) => `<div class="row${dim ? " dim" : ""}${starred.has("r:" + r.id) ? " starred" : ""}${tickState(r.id) === "sent" ? " done" : ""}" data-route="${r.id}">${num != null ? `<span class="num">${num}</span>` : ""}<span class="grade">${esc(r.g || "?")}</span><div class="meta"><div class="name">${esc(r.n)}</div><div class="sub">${where ? esc(where) : esc((r.types || []).join(" · ")) + (r.stars ? " · " + r.stars + "★" : "") + (r.votes ? " (" + r.votes + ")" : "")}</div></div><i class="dot" style="background:${color(r)}"></i>${tickBtn(r.id)}${starBtn("r:" + r.id)}</div>`;
+  const gallery = (items) => items.length ? `<div class="gallery">${ranked(items).map((p) => { const o = photoOwner(p); return `<figure data-photo="${p.id}"><img loading="lazy" src="${photoSrc(p)}"><figcaption>${esc(o ? o.n : "")}</figcaption></figure>`; }).join("")}</div>` : `<div class="empty">Nothing here.</div>`;
   function wire(el) {
     el.querySelectorAll("[data-route]").forEach((n) => (n.onclick = () => openRoute(n.dataset.route)));
     el.querySelectorAll("[data-photo]").forEach((n) => (n.onclick = () => showPhoto(P.photos.find((p) => p.id === n.dataset.photo))));
     el.querySelectorAll("[data-area]").forEach((n) => (n.onclick = () => openArea(n.dataset.area)));
+    el.querySelectorAll("[data-star]").forEach((n) => (n.onclick = (e) => { e.stopPropagation(); toggleStar(n.dataset.star); }));
+    el.querySelectorAll("[data-tick]").forEach((n) => (n.onclick = (e) => { e.stopPropagation(); openLog(n.dataset.tick); }));
+    el.querySelectorAll("[data-pick]").forEach((n) => { // tap = look at this area; press and hold = pick several
+      let t = null, fired = false; const id = n.dataset.pick;
+      n.addEventListener("touchstart", () => { fired = false; t = setTimeout(() => { fired = true; if (!multi) startMulti(id); }, 450); }, { passive: true });
+      ["touchend", "touchmove", "touchcancel"].forEach((ev) => n.addEventListener(ev, () => clearTimeout(t), { passive: true }));
+      n.addEventListener("contextmenu", (e) => e.preventDefault());
+      n.onclick = () => { if (fired) { fired = false; return; } multi ? toggleMulti(id) : scopeTo([id]); };
+    });
   }
   const wallRow = (a) => {
     const rs = routesIn(a.id), tp = photosIn(a.id).filter((p) => p.kind === "topo").length;
-    return `<div class="row" data-area="${a.id}"><div class="meta"><div class="name">${esc(short(a.n))}</div><div class="sub">${esc(areaPath(a.parent))}</div></div><div class="badge">${rs.length} route${rs.length === 1 ? "" : "s"}${tp ? "<br>" + tp + " topo" + (tp === 1 ? "" : "s") : ""}</div></div>`;
+    return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}" data-area="${a.id}"><div class="meta"><div class="name">${esc(short(a.n))}</div><div class="sub">${esc(areaPath(a.parent))}</div></div><div class="badge">${rs.length} route${rs.length === 1 ? "" : "s"}${tp ? "<br>" + tp + " topo" + (tp === 1 ? "" : "s") : ""}</div>${starBtn("a:" + a.id)}</div>`;
+  };
+  const areaName = (a) => String(a.n).replace(/ Climbing$/, "");
+  const areaRow = (a) => {
+    const ws = wallsOfArea[a.id] || wallsAll.filter((w) => inArea(w.id, a.id)), rn = ws.reduce((s, w) => s + routesByArea[w.id].length, 0), sub = pathOf(a.id).slice(1, AREA_DEPTH).map(areaName).join(" \u203a ");
+    const pick = multi && multi.has(a.id);
+    return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}${pick ? " picked" : ""}" data-pick="${a.id}">${multi ? `<span class="check">${pick ? "\u2713" : ""}</span>` : ""}<div class="meta"><div class="name">${esc(areaName(a))}</div><div class="sub">${esc(sub) || "&nbsp;"}</div></div><div class="badge">${ws.length} wall${ws.length === 1 ? "" : "s"}<br>${rn} route${rn === 1 ? "" : "s"}</div>${starBtn("a:" + a.id)}</div>`;
   };
 
-  // ---------- main panel: walls / routes / topos / photos
-  function renderPanel(visible, f) {
-    const list = $("list");
-    if (view === "walls") {
-      const q = f.q;
-      const walls = P.areas.filter((a) => isWall(a) && (!q || short(a.n).toLowerCase().includes(q)) && (f.area === P.root.id || inArea(a.id, f.area)))
-        .sort((a, b) => areaPath(a.parent).localeCompare(areaPath(b.parent)) || (a.ord ?? 0) - (b.ord ?? 0));
-      $("count").textContent = `${walls.length}`;
-      let last = null, html = "";
-      walls.forEach((a) => { const g = areaPath(a.parent) || short(P.root.name); if (g !== last) { html += `<div class="group">${esc(g)}</div>`; last = g; } html += wallRow(a); });
-      list.innerHTML = html || `<div class="empty">No walls match.</div>`; wire(list);
-    } else if (view === "routes") {
-      $("count").textContent = `${visible.length} of ${P.routes.length}`;
-      const rows = [...visible].sort((a, b) => (a.gs || "z").localeCompare(b.gs || "z") || (a.gk ?? 99) - (b.gk ?? 99) || a.n.localeCompare(b.n));
-      list.innerHTML = rows.length ? rows.map((r) => routeRow(r, null, areaPath(r.area))).join("") : `<div class="empty">No routes match these filters.</div>`;
-      wire(list);
-    } else {
-      const items = photosIn(f.area).filter((p) => p.kind === view);
-      $("count").textContent = `${items.length}`;
-      list.innerHTML = gallery(items); wire(list);
-    }
+  // ---------- Browse: one page with Areas | Walls | Routes | Topos | Photos, limited to the chosen areas
+  let bTab = "walls", multi = null, limits = {};
+  const BTABS = [["areas", "Areas"], ["walls", "Walls"], ["routes", "Routes"], ["topo", "Topos"], ["photo", "Photos"]];
+  const PAGE = { routes: 300, topo: 90, photo: 90, walls: 400, areas: 400 };
+  const moreBtn = (k, total, shown) => total > shown ? `<button type="button" class="more" data-more="${k}">Show more (${(total - shown).toLocaleString()} left)</button>` : "";
+  function scopedPhotos(f) {
+    const seen = new Set();
+    return (scope.length ? scope : [f.area]).flatMap(photosIn).filter((p) => !seen.has(p.id) && seen.add(p.id));
   }
+  function scopeBack() { scope = []; bTab = "areas"; limits = {}; renderBrowse(); $("list").scrollTop = 0; }
+  function scopeTo(ids) {
+    multi = null; dropLayer("multi"); scope = ids; bTab = "walls"; limits = {};
+    if (view !== "browse") setView("browse"); else renderBrowse();
+    pushLayer("scope", scopeBack); $("list").scrollTop = 0;
+  }
+  function startMulti(id) { multi = new Set([id]); pushLayer("multi", () => { multi = null; renderBrowse(); }); renderBrowse(); }
+  function toggleMulti(id) { multi.has(id) ? multi.delete(id) : multi.add(id); if (!multi.size) { multi = null; dropLayer("multi"); } renderBrowse(); }
+  function renderStars(list) {
+    const ks = [...starred], as = ks.filter((k) => k[0] === "a").map((k) => areaById[k.slice(2)]).filter(Boolean), rs = ks.filter((k) => k[0] === "r").map((k) => routeById[k.slice(2)]).filter(Boolean);
+    const areas = as.filter((a) => !isWall(a)), walls = as.filter(isWall);
+    let html = "";
+    if (areas.length) html += `<div class="group">Areas</div>` + areas.map(areaRow).join("");
+    if (walls.length) html += `<div class="group">Walls</div>` + walls.map(wallRow).join("");
+    if (rs.length) html += `<div class="group">Routes</div>` + rs.map((r) => routeRow(r, null, areaPath(r.area))).join("");
+    list.innerHTML = html || `<div class="empty">Nothing starred yet.<br>Tap \u2606 on any area, wall or route to keep it here and highlight it on the map.</div>`;
+    wire(list);
+  }
+  function renderBrowse() {
+    const list = $("list"), starsView = view === "stars", logView = view === "log", setView_ = view === "settings";
+    $("panel").classList.toggle("stars", starsView || logView || setView_);
+    $("multiBar").hidden = starsView || logView || setView_ || !multi;
+    if (setView_) return renderSettings(list);
+    if (logView) return renderLog(list);
+    if (starsView) return renderStars(list);
+    const f = filters(), q = f.q, within = (a) => f.area === P.root.id || inArea(a.id, f.area);
+    const all = P.routes.filter((r) => passes(r, f) && inScope(r.area));
+    const walls = wallsAll.filter((a) => inScope(a.id) && (!q || short(a.n).toLowerCase().includes(q)) && within(a));
+    const areas = areaIds.map((id) => areaById[id]).filter((a) => (!q || short(a.n).toLowerCase().includes(q)) && (within(a) || inArea(f.area, a.id)))
+      .sort((a, b) => pathOf(a.id).map((x) => x.n).join("/").localeCompare(pathOf(b.id).map((x) => x.n).join("/")));
+    const photos = scopedPhotos(f), topos = photos.filter((p) => p.kind === "topo"), plain = photos.filter((p) => p.kind !== "topo");
+    const counts = { areas: areas.length, walls: walls.length, routes: all.length, topo: topos.length, photo: plain.length };
+    $("bTabs").innerHTML = BTABS.map(([k, l]) => `<button data-b="${k}" class="${k === bTab ? "on" : ""}" type="button">${l}<small>${counts[k].toLocaleString()}</small></button>`).join("");
+    $("bScope").hidden = !scope.length;
+    $("bScope").innerHTML = scope.map((id) => `<span class="scopechip">${esc(areaName(areaById[id]))}<button type="button" data-unscope="${id}" aria-label="Remove">\u00d7</button></span>`).join("") + `<button type="button" class="scopeclear" data-unscope="*">Everywhere</button>`;
+    if (multi) { $("multiGo").textContent = `Show walls in ${multi.size} area${multi.size === 1 ? "" : "s"}`; }
+    const lim = (k) => limits[k] || PAGE[k];
+    if (bTab === "areas") {
+      list.innerHTML = (multi ? `<div class="note">Tap areas to add or remove them, then press Show.</div>` : `<div class="note">Tap an area to see its walls. Press and hold to pick several.</div>`) + (areas.map(areaRow).join("") || `<div class="empty">No areas match.</div>`);
+    } else if (bTab === "walls") {
+      const hdr = (w) => { const p = pathOf(w.id), i = p.findIndex((x) => x.id === areaOf[w.id]); return p.slice(scope.length === 1 ? i + 1 : i, p.length - 1).map((x) => short(x.n)).join(" \u203a "); };
+      const rows = walls.map((w) => [hdr(w), w]).sort((a, b) => a[0].localeCompare(b[0]) || (a[1].ord ?? 0) - (b[1].ord ?? 0));
+      let last = null, html = "";
+      rows.slice(0, lim("walls")).forEach(([h, w]) => { if (h !== last) { if (h) html += `<div class="group">${esc(h)}</div>`; last = h; } html += wallRow(w); });
+      list.innerHTML = (html || `<div class="empty">No walls match.</div>`) + moreBtn("walls", rows.length, lim("walls"));
+    } else if (bTab === "routes") {
+      const sort = localStorage.getItem("routeSort") || "grade", rows = [...all];
+      if (sort === "az") rows.sort((a, b) => a.n.localeCompare(b.n));
+      else if (sort === "stars") rows.sort((a, b) => (b.stars || 0) - (a.stars || 0) || (b.votes || 0) - (a.votes || 0));
+      else rows.sort((a, b) => (a.gs || "z").localeCompare(b.gs || "z") || (a.gk ?? 99) - (b.gk ?? 99) || a.n.localeCompare(b.n));
+      const opts = [["grade", "Grade"], ["az", "A\u2013Z"], ["stars", "Stars"]];
+      list.innerHTML = `<div class="sortbar"><select id="routeSort">${opts.map(([k, l]) => `<option value="${k}"${k === sort ? " selected" : ""}>${l}</option>`).join("")}</select></div>` +
+        (rows.length ? rows.slice(0, lim("routes")).map((r) => routeRow(r, null, areaPath(r.area))).join("") : `<div class="empty">No routes match these filters.</div>`) + moreBtn("routes", rows.length, lim("routes"));
+      $("routeSort").onchange = (e) => { localStorage.setItem("routeSort", e.target.value); renderBrowse(); };
+    } else {
+      const items = ranked(bTab === "topo" ? topos : plain);
+      list.innerHTML = gallery(items.slice(0, lim(bTab))) + moreBtn(bTab, items.length, lim(bTab));
+    }
+    wire(list);
+  }
+  $("bTabs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; bTab = b.dataset.b; limits = {}; renderBrowse(); $("list").scrollTop = 0; };
+  $("bScope").onclick = (e) => {
+    const b = e.target.closest("[data-unscope]"); if (!b) return;
+    scope = b.dataset.unscope === "*" ? [] : scope.filter((x) => x !== b.dataset.unscope);
+    if (!scope.length) dropLayer("scope");
+    renderBrowse();
+  };
+  $("list").addEventListener("click", (e) => {
+    const m = e.target.closest("[data-more]"); if (!m) return;
+    const k = m.dataset.more, top = $("list").scrollTop; limits[k] = (limits[k] || PAGE[k]) + PAGE[k]; renderBrowse(); $("list").scrollTop = top;
+  });
+  $("multiGo").onclick = () => scopeTo([...multi]);
+  $("multiCancel").onclick = () => { multi = null; dropLayer("multi"); renderBrowse(); };
   function refresh(fit) {
     const f = filters(), all = P.routes.filter((r) => passes(r, f));
     lastVisible = all.filter((r) => r.lat != null);
@@ -373,22 +598,26 @@ function start(P, BASE, packNames, currentPack) {
     $("badge").hidden = !n; $("badge").textContent = n;
     $("apply").textContent = `Show ${all.length} route${all.length === 1 ? "" : "s"}`;
     redraw();
-    if (view !== "map") renderPanel(all, f);
+    if (view !== "map") renderBrowse();
     if (fit && lastVisible.length) map.fitBounds(L.latLngBounds(lastVisible.map((r) => [r.lat, r.lon])).pad(0.2), { maxZoom: 18 });
   }
 
   // ---------- photo viewer
+  function closeViewer() { $("viewer").hidden = true; document.body.classList.remove("viewer-open"); dropLayer("viewer"); }
   function showPhoto(p) {
     if (!p) return;
     const o = photoOwner(p), v = $("viewer");
     v.innerHTML = `<div class="bar"><span>${esc(o ? o.n : "")}${p.title ? " · " + esc(p.title) : ""}</span><button id="vx">Close</button></div><div class="stage"><img src="${photoSrc(p, true)}"></div>`;
-    v.hidden = false; $("vx").onclick = () => (v.hidden = true);
+    v.hidden = false; document.body.classList.add("viewer-open"); pushLayer("viewer", closeViewer); $("vx").onclick = closeViewer;
   }
 
   // ---------- wall / area page
-  let apId = null, apTab = null;
-  function openArea(id, tab) {
+  let apId = null, apTab = null; const apStack = [];
+  function areaBack() { if (apStack.length) openArea(apStack.pop(), null, true); else closeArea(); }
+  function openArea(id, tab, isBack) {
     const a = areaById[id]; if (!a) return;
+    if (!(routesByArea[id] || []).length && !isBack) return scopeTo([id]);
+    if (!isBack && apId && apId !== id) apStack.push(apId);
     apId = id;
     const kids = (childrenOf[id] || []).filter((c) => hasRoutes(c.id)), direct = routesByArea[id] || [];
     const photos = photosIn(id), topos = photos.filter((p) => p.kind === "topo"), plain = photos.filter((p) => p.kind !== "topo");
@@ -400,6 +629,7 @@ function start(P, BASE, packNames, currentPack) {
     const crumbs = []; for (let x = areaById[a.parent]; x; x = areaById[x.parent]) crumbs.unshift(x);
     $("apCrumbs").innerHTML = crumbs.filter((x) => x.id !== P.root.id || true).map((x) => `<a data-area="${x.id}">${esc(short(x.n))}</a>`).join(" › ");
     $("apTitle").textContent = short(a.n);
+    $("apStar").dataset.star = "a:" + id; $("apStar").classList.toggle("on", starred.has("a:" + id)); $("apStar").textContent = starred.has("a:" + id) ? "\u2605" : "\u2606";
     $("apTabs").innerHTML = tabs.map(([k, l]) => `<button data-t="${k}" class="${k === apTab ? "on" : ""}" type="button">${esc(l)}</button>`).join("");
     const body = $("apBody");
     const render = () => {
@@ -418,22 +648,70 @@ function start(P, BASE, packNames, currentPack) {
       }
       else if (apTab === "topo") body.innerHTML = gallery(topos);
       else if (apTab === "photo") body.innerHTML = gallery(plain);
-      else body.innerHTML = `${EN.areas[id] ? `<div class="sec"><h3>Summary <small>written by AI from the description and comments below</small></h3><div class="pre">${esc(EN.areas[id])}</div></div>` : ""}${a.desc ? `<div class="sec"><h3>Description</h3><div class="pre">${esc(a.desc)}</div></div>` : ""}${a.access ? `<div class="sec"><h3>Getting there</h3><div class="pre">${esc(a.access)}</div></div>` : ""}${!a.desc && !a.access ? '<div class="empty">No description.</div>' : ""}${(commentsBy["area:" + id] || []).length ? `<div class="sec"><h3>Comments</h3>${commentsBy["area:" + id].map((c) => `<div class="comment"><b>${esc(c.by)}</b> <small>${esc(c.at)}</small><div class="pre">${esc(c.body)}</div></div>`).join("")}</div>` : ""}`;
-      wire(body); body.scrollTop = 0;
+      else body.innerHTML = `${EN.areas[id] ? `<div class="sec bar"><h3>Summary <small>written by AI from the description and comments below</small></h3><div class="prose">${prose(EN.areas[id])}</div></div>` : ""}${a.desc ? `<div class="sec bar"><h3>Description</h3><div class="prose">${prose(a.desc)}</div></div>` : ""}${a.access ? `<div class="sec bar"><h3>Getting there</h3><div class="prose">${prose(a.access)}</div></div>` : ""}${!a.desc && !a.access ? '<div class="empty">No description.</div>' : ""}${(commentsBy["area:" + id] || []).length ? `<div class="sec"><h3>Comments \u00b7 ${commentsBy["area:" + id].length}</h3>${commentsHtml(commentsBy["area:" + id])}</div>` : ""}`;
+      wire(body); wireComments(body); body.scrollTop = 0;
     };
     $("apTabs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; apTab = b.dataset.t; [...$("apTabs").children].forEach((x) => x.classList.toggle("on", x === b)); render(); };
     $("apCrumbs").onclick = (e) => { const l = e.target.closest("[data-area]"); if (l) openArea(l.dataset.area); };
-    $("apBack").onclick = closeArea;
+    $("apBack").onclick = areaBack; $("apStar").onclick = () => toggleStar("a:" + id);
     $("apMap").onclick = () => { closeArea(); setView("map"); const rs = routesIn(id).filter((r) => r.lat != null); if (rs.length) map.fitBounds(L.latLngBounds(rs.map((r) => [r.lat, r.lon])).pad(0.3), { maxZoom: 19 }); else if (wallPos[id]) map.setView(wallPos[id], 17); };
-    render(); $("areaPage").hidden = false; document.body.classList.add("page-open"); $("detail").hidden = true; document.body.classList.remove("sheet-open");
+    closeDetail(); render(); $("areaPage").hidden = false; document.body.classList.add("page-open"); pushLayer("area", areaBack);
   }
-  function closeArea() { $("areaPage").hidden = true; document.body.classList.remove("page-open"); apId = null; }
+  function closeArea() { $("areaPage").hidden = true; document.body.classList.remove("page-open"); apId = null; apStack.length = 0; dropLayer("area"); }
 
   // ---------- route sheet with "next door" neighbours
-  function closeDetail() { $("detail").hidden = true; document.body.classList.remove("sheet-open"); selected = null; redraw(); }
+  function closeDetail() { const was = !$("detail").hidden; $("detail").hidden = true; document.body.classList.remove("sheet-open"); selected = null; dropLayer("detail"); if (was) redraw(); }
   function carousel(photos) {
-    const have = photos.filter(hasImg).sort((a, b) => (a.kind === "topo" ? 0 : 1) - (b.kind === "topo" ? 0 : 1));
+    const have = ranked(photos.filter(hasImg));
     return have.length ? `<div class="carousel">${have.map((p) => `<figure data-p="${p.id}"><img loading="lazy" src="${photoSrc(p, p.kind === "topo")}">${p.kind === "topo" ? '<span class="tag">TOPO</span>' : ""}</figure>`).join("")}</div>` : "";
+  }
+  // Protection text on MP is free text. Pull out the parts that recur (bolt count, anchor type, gear range and kinds,
+  // pads, warnings) as chips; the full original text is always shown under them.
+  const NUMW = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+  function protInfo(text) {
+    const t = String(text || ""), L = t.toLowerCase(), out = [];
+    const bm = L.match(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s*(?:or|-|to)\s*(\d+))?\s*(?:\+\s*)?(?:[\w\/"-]+\s+){0,3}bolts?\b(?!\s*anchors?)/);
+    if (bm && !/\b(?:no|not)\s+bolts?/.test(L)) out.push(["Bolts", String(NUMW[bm[1]] || bm[1]) + (bm[2] ? "\u2013" + bm[2] : "")]);
+    const an = [];
+    if (/no (?:bolted )?anchors?|no anchor/.test(L)) an.push("None bolted");
+    else {
+      if (/chains?\b/.test(L)) an.push("Chains");
+      if (/rap(?:pel)? rings?|link anchor|quick ?links?|maillons?/.test(L)) an.push("Rap rings");
+      if (/mussy|mussie|hooks?\b/.test(L)) an.push("Mussy hooks");
+      if (/lower[- ]?offs?\b/.test(L)) an.push("Lower-off");
+      if (!an.length && /two[- ]bolt|2[- ]bolt|bolted anchors?|bolt anchors?|bolts? to (?:an? |the |two |2 )?(?:top )?(?:bolted )?anchors?|top anchor bolts?/.test(L)) an.push("Bolted");
+    }
+    if (/\btree\b/.test(L) && /anchor|rap|lower|top|sling/.test(L)) an.push("Tree");
+    if (/walk[- ]?off|walk (?:off|down)/.test(L)) an.push("Walk-off");
+    if (an.length) out.push(["Anchor", an.slice(0, 3).join(" \u00b7 ")]);
+    const U = '(?:"|\'\'|\u201d|in\\b|inch|camalots?|cams?|c4s?|friends?|bd)?';
+    const tos = [...L.matchAll(new RegExp('(?:to|through|thru)\\s+(?:a\\s+|an\\s+|a single\\s+|one\\s+)?#?\\s*(\\d*\\.?\\d+)\\s*' + U + '(?:\\s*\\+)?', 'g'))];
+    const rng = L.match(new RegExp('#?\\s*(\\d*\\.?\\d+)\\s*(?:-|\u2013)\\s*#?\\s*(\\d*\\.?\\d+)\\s*' + U));
+    const gr = tos.length ? tos[tos.length - 1] : rng;
+    if (gr && /cam|camalot|friend|c4|rack|gear|pro\b|#|"|nuts?|stoppers?|wires?|piece|tcu|brass/.test(L)) out.push(["Gear size", gr[0].trim().replace(/\s*\+$/, "").replace(/\s+/g, " ")]);
+    const kinds = [];
+    if (/cams?\b|camalots?|friends?|\bc4|tcus?|#\s?\d/.test(L)) kinds.push("Cams");
+    if (/\bnuts\b|stoppers?|wires?\b|\brps?\b|brass|ballnut|offset|tricams?/.test(L)) kinds.push("Wires");
+    if (/slings?\b|runners?|alpine draws?/.test(L)) kinds.push("Slings");
+    if (/draws?\b|\bqds?\b|quick ?draws?/.test(L)) kinds.push("Draws");
+    if (kinds.length) out.push(["Bring", kinds.join(" \u00b7 ")]);
+    if (/doubles?\b/.test(L)) out.push(["Rack", "Doubles"]); else if (/\bsingles\b|single (?:rack|set)|\bstd\b|standard rack|normal rack/.test(L)) out.push(["Rack", "Single / standard"]);
+    const pm = L.match(/\b(\d+(?:\s*(?:-|\u2013|or|to)\s*\d+)?|one|two|three|four|a couple|couple|several|multiple|many)\s*(?:of\s+)?(?:crash\s*)?(?:pads?|mats?)\b/);
+    if (/\bpads?\b|crash ?pads?|\bmats?\b/.test(L)) out.push(["Pads", pm ? String(NUMW[pm[1]] || pm[1].replace(/\s*(?:-|or|to)\s*/, "\u2013")).replace(/^a couple$/, "A couple").replace(/^(many|several|multiple|couple)$/, (x) => x[0].toUpperCase() + x.slice(1)) : "Yes"]);
+    if (/spott/.test(L)) out.push(["Spotter", "Yes"]);
+    if (/stick[- ]?clip/.test(L)) out.push(["Stick-clip", "Yes"]);
+    if (/pre-?clip/.test(L)) out.push(["Pre-clip", "Yes"]);
+    const rm = L.match(/\b(\d{2,3})\s?m(?:eters?)?\b/); if (rm && /rope/.test(L)) out.push(["Rope", rm[1] + " m"]);
+    const w = L.match(/\bpg-?13\b|\br-rated\b|\bx-rated\b|\brunout\b|\brun-out\b|\bserious\b|\bbold\b|\bsketchy\b|\bdangerous\b|\bhighball\b|\bno pro\b|\bunprotectable\b|\bground[- ]fall\b/);
+    if (w) out.push(["Heads up", w[0].replace(/^./, (c) => c.toUpperCase()), true]);
+    return out;
+  }
+  function protBlock(r) {
+    if (!r.prot) return "";
+    const info = protInfo(r.prot);
+    if (!info.length) return `<div class="sec"><h3>Protection</h3><div class="prose">${prose(r.prot)}</div></div>`;
+    const chips = `<div class="pchips">${info.map(([k, v, warn]) => `<span class="pchip${warn ? " warn" : ""}"><small>${esc(k)}</small>${esc(v)}</span>`).join("")}</div>`;
+    return `<div class="sec prot"><div class="hd" data-rawtoggle-row><h3>Protection</h3><button type="button" class="chev" data-rawtoggle aria-label="Original protection text"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></div><div class="prot-raw" hidden><div class="pr-lab">Original text</div><div class="prose">${prose(r.prot)}</div></div>${chips}</div>`;
   }
   function styleBlock(r) {
     const e = EN.routes[r.id]; if (!e || !((e.t || []).length || e.o)) return "";
@@ -447,33 +725,44 @@ function start(P, BASE, packNames, currentPack) {
     const sibs = routesByArea[r.area] || [], idx = sibs.findIndex((s) => s.id === id);
     const cm = commentsBy["route:" + id] || [];
     const photos = (photosBy["route:" + id] || []).concat(photosBy["area:" + r.area] || []);
-    const facts = [(r.types || []).join(" · "), r.ft ? `${r.ft} ft` : "", r.pitches ? `${r.pitches} pitches` : "", r.stars ? `${r.stars} ★ (${r.votes})` : "", r.ticks != null ? `${r.ticks} ticks` : ""].filter(Boolean);
+    const facts = [(r.types || []).join(" · "), r.ft ? fmtLen(r.ft) : "", r.pitches ? `${r.pitches} pitches` : "", r.stars ? `${r.stars} ★ (${r.votes})` : "", r.ticks != null ? `${r.ticks} ticks` : ""].filter(Boolean);
     const nf = filters(); const next = sibs.length > 1 ? `<div class="sec"><h3>Routes next door · ${idx + 1} of ${sibs.length} along the wall</h3></div><div class="neighbors" id="nbrs">${sibs.map((s, i) => `<button data-n="${s.id}" class="${s.id === id ? "cur" : ""}${passes(s, nf) ? "" : " dim"}"><small>${i + 1} · ${esc(s.g || "?")}</small><span class="nm">${esc(s.n)}</span></button>`).join("")}</div>` : "";
     const d = $("detail");
-    d.innerHTML = `<div class="grab"></div><div class="head"><h2>${esc(r.n)}</h2><span class="grade-pill">${esc(r.g || "?")}</span></div>
-      <div class="path">${esc(areaPath(r.area))}<button class="wallbtn" data-wall="${r.area}">Open wall ›</button></div>
-      <div class="facts">${facts.map((f) => `<span class="fact">${esc(f)}</span>`).join("")}</div>
+    d.innerHTML = `<div class="rbar"><button type="button" class="icon" data-close aria-label="Back">&#8249;</button><div class="rtitle"><h2>${esc(r.n)}</h2><div class="path">${esc(areaPath(r.area))}</div></div>${starBtn("r:" + id)}<span class="grade-pill">${esc(r.g || "?")}</span></div>
       ${next}${carousel(photos)}
-      ${r.fa ? `<div class="sec"><h3>First ascent</h3>${esc(r.fa)}</div>` : ""}
+      <div class="facts">${facts.map((f) => `<span class="fact">${esc(f)}</span>`).join("")}</div>
+      <div class="rbtns"><button type="button" class="pill logbtn" data-log>\u2713 Log</button><button type="button" class="pill" data-onmap>On map</button><button type="button" class="pill" data-wall="${r.area}">Open wall \u203a</button></div>
+      ${logSection(id)}
+      ${protBlock(r)}
+      ${r.desc ? `<div class="sec bar"><h3>Description</h3><div class="prose">${prose(r.desc)}</div></div>` : ""}
+      ${r.loc ? `<div class="sec bar"><h3>Location</h3><div class="prose">${prose(r.loc)}</div></div>` : ""}
+      ${r.fa ? `<div class="sec bar"><h3>First ascent</h3>${esc(r.fa)}</div>` : ""}
       ${styleBlock(r)}
-      ${r.desc ? `<div class="sec"><h3>Description</h3><div class="pre">${esc(r.desc)}</div></div>` : ""}
-      ${r.loc ? `<div class="sec"><h3>Location</h3><div class="pre">${esc(r.loc)}</div></div>` : ""}
-      ${r.prot ? `<div class="sec"><h3>Protection</h3><div class="pre">${esc(r.prot)}</div></div>` : ""}
-      ${cm.length ? `<div class="sec"><h3>Comments · ${cm.length}</h3>${cm.map((c) => `<div class="comment"><b>${esc(c.by)}</b> <small>${esc(c.at)}</small><div class="pre">${esc(c.body)}</div></div>`).join("")}</div>` : ""}
+      ${cm.length ? `<div class="sec"><h3>Comments \u00b7 ${cm.length}</h3>${commentsHtml(cm)}</div>` : ""}
       <a class="link" href="${esc(r.url)}" target="_blank" rel="noopener">Open on Mountain Project (needs signal)</a>`;
-    d.hidden = false; d.scrollTop = 0; document.body.classList.add("sheet-open");
+    d.hidden = false; d.scrollTop = 0; document.body.classList.add("sheet-open"); pushLayer("detail", closeDetail);
+    wireComments(d);
+    d.querySelectorAll("[data-rawtoggle]").forEach((b) => { // popover with the original wording; tap anywhere else to close
+      const raw = b.closest(".sec").querySelector(".prot-raw");
+      const close = () => { raw.hidden = true; b.classList.remove("open"); };
+      const row = b.closest(".hd"); (row || b).onclick = (e) => { e.stopPropagation(); if (raw.hidden) { raw.hidden = false; b.classList.add("open"); } else close(); };
+      raw.onclick = (e) => e.stopPropagation();
+      d._closeProt = () => { if (!raw.hidden) close(); };
+    });
+    if (!d._protWired) { d._protWired = true; d.addEventListener("click", () => d._closeProt && d._closeProt()); }
     d.querySelectorAll("figure[data-p]").forEach((el) => (el.onclick = () => showPhoto(P.photos.find((p) => p.id === el.dataset.p))));
     d.querySelectorAll(".tagchip").forEach((el) => (el.onclick = () => { const t = d.querySelector("#tagq"); if (t) t.textContent = el.dataset.q ? `"${el.dataset.q}"` : ""; }));
     d.querySelectorAll("[data-n]").forEach((el) => (el.onclick = () => openRoute(el.dataset.n)));
     d.querySelectorAll("[data-wall]").forEach((el) => (el.onclick = () => openArea(el.dataset.wall)));
+    d.querySelectorAll("[data-log]").forEach((el) => (el.onclick = () => openLog(id)));
+    d.querySelectorAll("[data-edit]").forEach((c) => (c.onclick = () => openLog(id, c.dataset.edit)));
+    d.querySelectorAll("[data-close]").forEach((el) => (el.onclick = closeDetail));
+    d.querySelectorAll("[data-onmap]").forEach((el) => (el.onclick = () => { closeDetail(); setView("map"); selected = id; if (r.lat != null) map.setView(lastPos.get(id) || [r.lat, r.lon], Math.max(map.getZoom(), 18)); redraw(); }));
+    d.querySelectorAll("[data-star]").forEach((el) => (el.onclick = () => toggleStar(el.dataset.star)));
     const cur = d.querySelector(".neighbors .cur"); if (cur) cur.scrollIntoView({ inline: "center", block: "nearest" });
     if (r.lat != null && $("areaPage").hidden) map.panTo(lastPos.get(r.id) || [r.lat, r.lon]);
     redraw();
   }
-  $("detail").addEventListener("click", (e) => { if (e.target.classList.contains("grab")) closeDetail(); });
-  let startY = null;
-  $("detail").addEventListener("touchstart", (e) => { startY = $("detail").scrollTop === 0 ? e.touches[0].clientY : null; }, { passive: true });
-  $("detail").addEventListener("touchend", (e) => { if (startY != null && e.changedTouches[0].clientY - startY > 90) closeDetail(); startY = null; }, { passive: true });
 
   // ---------- GPS: blue dot while you walk in
   let watchId = null, following = false, meDot = null, meRing = null, lastFix = null;
@@ -507,19 +796,272 @@ function start(P, BASE, packNames, currentPack) {
   $("locate").onclick = toggleLocate;
   map.on("dragstart", () => { following = false; });
 
+  // ---------- Log: ticks per person (Peter or Celina), saved on the phone for every pack
+  const logFormEl = $("logForm");
+  const today = () => { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+  const FEEL = { soft: "Soft for the grade", fair: "About right", hard: "Stiff for the grade" };
+  // Mountain Project's own terms: Style (Lead / Follow / TR / Solo) and, for leads, Lead style (Onsight / Flash / Redpoint / Pinkpoint)
+  const STYLES = ["Lead", "Follow", "Top rope", "Solo"], LEAD_STYLES = ["Onsight", "Flash", "Redpoint", "Pinkpoint"];
+  const STYLE_HELP = { Lead: "You climb it first, taking the rope up and clipping the draws.", Follow: "You climb second, on the rope the leader left, unclipping the draws as you go.", "Top rope": "The rope runs through the anchor, e.g. you tie into the free end of a rope that's already up.", Solo: "No rope." };
+  const LEAD_HELP = { Onsight: "First try, no falls, no prior information.", Flash: "First try, no falls, but you had beta.", Redpoint: "Lead with no falls, after earlier tries.", Pinkpoint: "Lead with the draws already hung, e.g. you're second up and take the rope." };
+  const rangeGrades = (sys) => sys === "v" ? ["VB", ...Array.from({ length: 18 }, (_, i) => "V" + i)] : [...Array.from({ length: 10 }, (_, i) => "5." + i), ...Array.from({ length: 11 }, (_, i) => ["a", "b", "c", "d"].map((l) => "5." + (i + 5) + l)).flat().filter((g) => +g.slice(2, g.length - 1) >= 10)];
+  const BASE_TAGS = ["slabby", "techy", "pumpy", "crimpy", "runout", "scary", "juggy", "sustained", "reachy", "dynamic", "awkward", "fun", "classic", "polished", "loose"];
+  const saveLog = () => localStorage.setItem("log", JSON.stringify(LOG));
+  const setPerson = (p) => { logPerson = p; localStorage.setItem("logPerson", p); };
+  const entriesFor = (rid) => LOG.filter((e) => e.route === rid);
+  const customTags = () => { try { return JSON.parse(localStorage.getItem("customTags") || "[]"); } catch (e) { return []; } };
+  const tagChoices = () => [...new Set([...BASE_TAGS, ...styleList, ...customTags()])];
+  function updateTicks() {
+    document.querySelectorAll("[data-tick]").forEach((b) => { const s = tickState(b.dataset.tick); b.className = "tick" + (s ? " " + s : ""); });
+    document.querySelectorAll(".row[data-route]").forEach((row) => row.classList.toggle("done", tickState(row.dataset.route) === "sent"));
+  }
+  function openLog(rid, eid) {
+    const r = routeById[rid]; if (!r) return;
+    const ex = eid ? LOG.find((e) => e.id === eid) : null, types = r.types || [];
+    const boulder = types.includes("Boulder") || r.gs === "v";
+    const before = entriesFor(rid), mine = before.some((e) => e.person === logPerson), otherToday = before.some((e) => e.person !== logPerson && e.date === today());
+    const st = ex ? { ...ex, tags: [...(ex.tags || [])] } : { person: logPerson, date: today(), sent: true, falls: 0, style: boulder ? "Boulder" : types.includes("TR") && !types.includes("Sport") && !types.includes("Trad") ? "Top rope" : "Lead", lead: mine ? "Redpoint" : otherToday ? "Pinkpoint" : "Onsight", stars: 0, tags: [], grade: "", feel: "fair", note: "" };
+    const grades = rangeGrades(boulder ? "v" : "yds"); // boulders get V grades, roped climbs get 5.x grades
+    const draw = () => {
+      const keep = logFormEl.scrollTop;
+      logFormEl.innerHTML = `<div class="lf-bar"><button type="button" class="ghost" data-x="cancel">Cancel</button><div class="lf-title"><b>${esc(r.n)}</b><small>${esc(r.g || "")} \u00b7 ${esc(areaPath(r.area))}</small></div><button type="button" class="primary" data-x="save">Save</button></div>
+      <div class="lf-body">
+        <div class="field"><span>Who</span><div class="seg">${PEOPLE.map((p) => `<button type="button" data-person="${p}" class="${p === st.person ? "on" : ""}">${p}</button>`).join("")}</div></div>
+        <label class="field">Date<input type="date" id="lfDate" value="${esc(st.date)}"></label>
+        <div class="field"><span>Result</span><div class="seg"><button type="button" data-sent="1" class="${st.sent ? "on" : ""}">Sent</button><button type="button" data-sent="0" class="${st.sent ? "" : "on"}">Not sent</button></div></div>
+        <div class="field"><span>Falls</span><div class="stepper"><button type="button" data-falls="-1">\u2212</button><b>${st.falls}</b><button type="button" data-falls="1">+</button></div></div>
+        ${boulder ? "" : `<div class="field"><span>Style</span><div class="chips">${STYLES.map((s) => `<button type="button" class="chip${s === st.style ? " on" : ""}" data-style="${s}">${s}</button>`).join("")}</div><div class="hint">${esc(STYLE_HELP[st.style] || "")}</div></div>
+        ${st.style === "Lead" ? `<div class="field"><span>Lead style</span><div class="chips">${LEAD_STYLES.map((s) => `<button type="button" class="chip${s === st.lead ? " on" : ""}" data-lead="${s}">${s}</button>`).join("")}</div><div class="hint">${esc(LEAD_HELP[st.lead] || "")}</div></div>` : ""}`}
+        <div class="field"><span>Your rating</span><div class="rate">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-rate="${n}" class="${n <= st.stars ? "on" : ""}">\u2605</button>`).join("")}</div></div>
+        <div class="field"><span>Tags</span><div class="chips">${tagChoices().map((t) => `<button type="button" class="chip${st.tags.includes(t) ? " on" : ""}" data-tag="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+          <div class="addtag"><input id="lfTag" placeholder="Add a tag" autocomplete="off"><button type="button" data-addtag>Add</button></div></div>
+        <label class="field">Grade estimate<select id="lfGrade"><option value="">As listed (${esc(r.g || "?")})</option>${(st.grade && !grades.includes(st.grade) ? [st.grade, ...grades] : grades).map((g) => `<option${g === st.grade ? " selected" : ""}>${esc(g)}</option>`).join("")}</select></label>
+        <div class="field"><span>Soft or stiff?</span><div class="seg">${Object.entries(FEEL).map(([k, l]) => `<button type="button" data-feel="${k}" class="${k === st.feel ? "on" : ""}">${l}</button>`).join("")}</div></div>
+        <label class="field">Notes<textarea id="lfNote" rows="4" placeholder="Beta, conditions, partners\u2026">${esc(st.note)}</textarea></label>
+        ${ex ? `<button type="button" class="danger" data-x="delete">Delete this entry</button>` : ""}
+      </div>`;
+      logFormEl.scrollTop = keep;
+    };
+    const readInputs = () => { const n = $("lfNote"), d = $("lfDate"), g = $("lfGrade"); if (n) st.note = n.value; if (d && d.value) st.date = d.value; if (g) st.grade = g.value; };
+    logFormEl.onclick = (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      readInputs();
+      const D = b.dataset;
+      if (D.x === "cancel") return closeLog();
+      if (D.x === "save") {
+        const ent = { ...st, route: rid, ts: Date.now(), updated: Date.now(), note: (st.note || "").slice(0, 4000) };
+        let saved;
+        if (ex) { Object.assign(ex, ent, { id: ex.id, ts: ex.ts }); saved = ex; } else { saved = { ...ent, id: rnd() }; LOG.push(saved); }
+        saveLog(); queueTick(saved, false); setPerson(st.person); logViewPerson = st.person; closeLog(); afterLogChange(rid); return;
+      }
+      if (D.x === "delete") { if (confirm("Delete this log entry?")) { LOG.splice(LOG.findIndex((x) => x.id === ex.id), 1); saveLog(); queueTick({ ...ex, updated: Date.now() }, true); closeLog(); afterLogChange(rid); } return; }
+      if (D.person) st.person = D.person; else if (D.sent != null) st.sent = D.sent === "1";
+      else if (D.falls) st.falls = Math.max(0, st.falls + +D.falls); else if (D.style) st.style = D.style; else if (D.lead) st.lead = D.lead;
+      else if (D.rate) st.stars = st.stars === +D.rate ? 0 : +D.rate; else if (D.feel) st.feel = D.feel;
+      else if (D.tag) { st.tags = st.tags.includes(D.tag) ? st.tags.filter((t) => t !== D.tag) : [...st.tags, D.tag]; }
+      else if (D.addtag != null) {
+        const t = ($("lfTag").value || "").trim().toLowerCase(); if (!t) return;
+        if (!tagChoices().includes(t)) { localStorage.setItem("customTags", JSON.stringify([...customTags(), t])); queueTag(t); }
+        if (!st.tags.includes(t)) st.tags.push(t);
+      } else return;
+      draw();
+    };
+    draw(); logFormEl.hidden = false; document.body.classList.add("form-open"); logFormEl.scrollTop = 0; pushLayer("logform", closeLog);
+  }
+  function closeLog() { logFormEl.hidden = true; document.body.classList.remove("form-open"); dropLayer("logform"); }
+  function afterLogChange(rid) {
+    updateTicks();
+    if (view === "log") renderLog($("list"));
+    if (!$("detail").hidden && selected === rid) { const top = $("detail").scrollTop; openRoute(rid); $("detail").scrollTop = top; }
+  }
+  const logCard = (e, showWho, inRoute) => {
+    const r = routeById[e.route]; if (!r) return "";
+    const stars = e.stars ? `<span class="rs" aria-label="${e.stars} of 5">${"\u2605".repeat(e.stars)}<i>${"\u2605".repeat(5 - e.stars)}</i></span>` : "";
+    if (inRoute) { // outcome mark + falls, date, name, stars at the right
+      const rb = [`<span class="b">${esc(e.style === "Lead" && e.lead ? "Lead \u00b7 " + e.lead : e.style)}</span>`, e.grade ? `<span class="b">feels ${esc(e.grade)}</span>` : "", e.feel && e.feel !== "fair" ? `<span class="b">${e.feel === "soft" ? "soft" : "stiff"}</span>` : "", ...(e.tags || []).map((t) => `<span class="b utag">${esc(t)}</span>`)].filter(Boolean).join("");
+      const mark = `<span class="om ${e.sent ? "sent" : "tried"}" role="img" aria-label="${e.sent ? "Sent" : "Attempted"}">${e.sent ? "\u2713" : "\u2717"}</span>`;
+      const fl = e.falls ? `<span class="fl" aria-label="${e.falls} fall${e.falls === 1 ? "" : "s"}">\u2193${e.falls}</span>` : "";
+      return `<div class="logcard" data-edit="${e.id}"><div class="lc-top">${mark}${fl}<b>${esc(e.date)}</b><span class="who">${esc(e.person)}</span>${stars}</div><div class="bits">${rb}</div>${e.note ? `<div class="lc-note">${esc(e.note)}</div>` : ""}</div>`;
+    }
+    const rb2 = [`<span class="b">${esc(e.style === "Lead" && e.lead ? "Lead \u00b7 " + e.lead : e.style)}</span>`, e.grade ? `<span class="b">feels ${esc(e.grade)}</span>` : "", e.feel && e.feel !== "fair" ? `<span class="b">${e.feel === "soft" ? "soft" : "stiff"}</span>` : "", ...(e.tags || []).map((t) => `<span class="b utag">${esc(t)}</span>`)].filter(Boolean).join("");
+    const mark2 = `<span class="om ${e.sent ? "sent" : "tried"}" role="img" aria-label="${e.sent ? "Sent" : "Attempted"}">${e.sent ? "\u2713" : "\u2717"}</span>`;
+    const fl2 = e.falls ? `<span class="fl" aria-label="${e.falls} fall${e.falls === 1 ? "" : "s"}">\u2193${e.falls}</span>` : "";
+    return `<div class="logcard" data-go="${esc(e.route)}" data-edit="${e.id}"><div class="lc-top lc-list">${mark2}${fl2}<b>${esc(r.n)}</b><span class="gp">${esc(r.g || "?")}</span>${stars}</div><div class="sub">${esc(areaPath(r.area))}${showWho ? ` \u00b7 ${esc(e.person)}` : ""}</div><div class="bits">${rb2}</div>${e.note ? `<div class="lc-note">${esc(e.note)}</div>` : ""}</div>`;
+  };
+  function renderLog(list) {
+    const who = logViewPerson, shown = LOG.filter((e) => who === "Both" || e.person === who).sort((a, b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
+    const sent = shown.filter((e) => e.sent), routes = new Set(sent.map((e) => e.route)), best = {};
+    sent.forEach((e) => { const r = routeById[e.route]; if (r && r.gk != null && (best[r.gs] == null || r.gk > best[r.gs].gk)) best[r.gs] = r; });
+    const stats = `${sent.length} send${sent.length === 1 ? "" : "s"} \u00b7 ${routes.size} route${routes.size === 1 ? "" : "s"}${shown.length - sent.length ? ` \u00b7 ${shown.length - sent.length} attempt${shown.length - sent.length === 1 ? "" : "s"}` : ""}${shown.reduce((s, e) => s + (e.falls || 0), 0) ? ` \u00b7 ${shown.reduce((s, e) => s + (e.falls || 0), 0)} falls` : ""}${best.yds ? ` \u00b7 best rope ${esc(best.yds.g)}` : ""}${best.v ? ` \u00b7 best boulder ${esc(best.v.g)}` : ""}`;
+    let html = `<div class="seg logwho">${["Peter", "Celina", "Both"].map((p) => `<button type="button" data-lw="${p}" class="${p === who ? "on" : ""}">${p}</button>`).join("")}</div><div class="note">${stats}</div>`, last = null;
+    shown.forEach((e) => { if (e.date !== last) { html += `<div class="group">${esc(e.date)}</div>`; last = e.date; } html += logCard(e, who === "Both"); });
+    if (!shown.length) html += `<div class="empty">Nothing logged yet.<br>Tap \u2713 on a route, or open a route and press Log.</div>`;
+    list.innerHTML = html;
+    list.querySelectorAll("[data-lw]").forEach((b) => (b.onclick = () => { logViewPerson = b.dataset.lw; if (b.dataset.lw !== "Both") setPerson(b.dataset.lw); updateTicks(); renderLog(list); }));
+    list.querySelectorAll("[data-go]").forEach((c) => { // tap = go to the route; press and hold = edit this entry
+      let t = null, fired = false;
+      const edit = () => { const e = LOG.find((x) => x.id === c.dataset.edit); if (e) openLog(e.route, e.id); };
+      c.addEventListener("touchstart", () => { fired = false; t = setTimeout(() => { fired = true; edit(); }, 450); }, { passive: true });
+      ["touchend", "touchmove", "touchcancel"].forEach((ev) => c.addEventListener(ev, () => clearTimeout(t), { passive: true }));
+      c.addEventListener("contextmenu", (e) => e.preventDefault());
+      c.onclick = () => { if (fired) { fired = false; return; } openRoute(c.dataset.go); };
+    });
+  }
+  function renderSettings(list) {
+    const opt = (key, val, label) => `<button type="button" data-set="${key}" data-val="${val}" class="${SET[key] === val ? "on" : ""}">${label}</button>`;
+    list.innerHTML = `<div class="settings"><div class="settings-h">Settings</div>
+      <div class="sec"><h3>Appearance</h3><div class="field"><span>Colour theme</span><div class="seg">${opt("theme", "system", "System")}${opt("theme", "light", "Light")}${opt("theme", "dark", "Dark")}</div></div></div>
+      ${P.hasBoundaries ? `<div class="sec"><h3>Map</h3><div class="field"><span>Park, wilderness and restricted-land boundaries</span><div class="seg">${opt("bounds", "on", "Show")}${opt("bounds", "off", "Hide")}</div></div></div>` : ""}
+      <div class="sec"><h3>Units</h3><div class="field"><span>Route length</span><div class="seg">${opt("units", "imperial", "Feet")}${opt("units", "metric", "Metres")}</div></div></div>
+      ${syncCard()}
+      <div class="sec"><h3>Your data</h3><button type="button" class="more" data-export>Copy the whole log (everyone) as JSON</button></div>
+      <div class="sec"><h3>About</h3><div class="note">Crag Finder \u00b7 ${esc(P.root.name)} \u00b7 ${P.routes.length.toLocaleString()} routes, ${wallsAll.length.toLocaleString()} walls</div></div></div>`;
+    list.querySelectorAll("[data-set]").forEach((b) => (b.onclick = () => { SET[b.dataset.set] = b.dataset.val; localStorage.setItem("settings", JSON.stringify(SET)); applySettings(); if (b.dataset.set === "bounds") drawBoundaries(); renderSettings(list); }));
+    wireSync(list);
+    list.querySelectorAll("[data-export]").forEach((b) => (b.onclick = () => { const t = JSON.stringify(LOG, null, 1); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => (b.textContent = "Copied \u2713"), () => (b.textContent = "Couldn't copy")); }));
+  }
+  function logSection(rid) { // on the route page
+    const es = entriesFor(rid).sort((a, b) => b.date.localeCompare(a.date));
+    return es.length ? `<div class="sec"><h3>Your log</h3>${es.map((e) => logCard(e, true, true)).join("")}</div>` : "";
+  }
+
+  // ---------- Sync with crag-sync (crag.peterwilliams.dev): ticks, stars and custom tags, whenever there is internet.
+  // Local state stays the source the UI reads; changes go into an outbox and are pushed with the pull in one call.
+  // Protocol: crag-sync/docs/protocol.md. Last writer wins per record by `updated`.
+  const rnd = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  let S = { cursor: 0, outbox: {}, device: "", seeded: false, last: 0, rejected: [], error: "" };
+  try { S = { ...S, ...JSON.parse(localStorage.getItem("sync") || "{}") }; } catch (e) { /* ignore */ }
+  if (!S.device) S.device = "pack-" + rnd();
+  const saveSync = () => localStorage.setItem("sync", JSON.stringify(S));
+  const syncCfg = () => ({ url: (localStorage.getItem("syncUrl") || "https://crag.peterwilliams.dev").replace(/\/+$/, ""), key: localStorage.getItem("syncKey") || "" });
+  const TICK_FIELDS = ["route", "date", "sent", "falls", "style", "lead", "stars", "tags", "grade", "feel", "note", "ts"];
+  const tickRecord = (e, deleted) => ({ kind: "tick", id: e.id, person: e.person, updated: e.updated, deleted: !!deleted, data: Object.fromEntries(TICK_FIELDS.filter((k) => e[k] !== undefined).map((k) => [k, e[k]])) });
+  function queue(rec) { S.outbox[rec.kind + "|" + rec.id] = rec; saveSync(); scheduleSync(); }
+  const queueTick = (e, deleted) => queue(tickRecord(e, deleted));
+  const queueStar = (k, on) => queue({ kind: "star", id: k, person: null, updated: Date.now(), deleted: !on, data: {} });
+  const queueTag = (t) => queue({ kind: "tag", id: t, person: null, updated: Date.now(), deleted: false, data: {} });
+  let syncTimer = null, syncing = false;
+  function scheduleSync(ms = 1500) { clearTimeout(syncTimer); syncTimer = setTimeout(sync, ms); }
+  const CH = cap && cap.Plugins && cap.Plugins.CapacitorHttp;
+  async function http(method, path, body) {
+    const { url, key } = syncCfg(), headers = { Authorization: "Bearer " + key, "Device-Id": S.device, "Content-Type": "application/json" };
+    if (CH) { // native HTTP: no CORS from the app's own origin
+      const r = await CH.request({ url: url + path, method, headers, data: body, connectTimeout: 15000, readTimeout: 20000 });
+      return { status: r.status, json: typeof r.data === "string" ? (() => { try { return JSON.parse(r.data); } catch (e) { return null; } })() : r.data };
+    }
+    const r = await fetch(url + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    return { status: r.status, json: await r.json().catch(() => null) };
+  }
+  function seedOutbox() { // first sync: everything already on this phone goes up
+    LOG.forEach((e) => { if (!e.updated) e.updated = e.ts || Date.now(); S.outbox["tick|" + e.id] = tickRecord(e, false); });
+    saveLog(); [...starred].forEach((k) => (S.outbox["star|" + k] = { kind: "star", id: k, person: null, updated: Date.now(), deleted: false, data: {} }));
+    customTags().forEach((t) => (S.outbox["tag|" + t] = { kind: "tag", id: t, person: null, updated: Date.now(), deleted: false, data: {} }));
+    S.seeded = true; saveSync();
+  }
+  function applyRemote(recs) {
+    let changed = false;
+    recs.forEach((r) => {
+      const mine = S.outbox[r.kind + "|" + r.id]; if (mine && mine.updated > r.updated) return; // a newer local edit is still waiting to go up
+      if (r.kind === "tick") {
+        const i = LOG.findIndex((e) => e.id === r.id);
+        if (r.deleted) { if (i >= 0) { LOG.splice(i, 1); changed = true; } return; }
+        const e = { ...r.data, id: r.id, person: r.person, updated: r.updated };
+        if (i >= 0) { if (LOG[i].updated >= r.updated) return; LOG[i] = e; } else LOG.push(e);
+        changed = true;
+      } else if (r.kind === "star") {
+        if (r.deleted ? starred.delete(r.id) : !starred.has(r.id) && starred.add(r.id)) changed = true;
+      } else if (r.kind === "tag") {
+        const t = customTags(), has = t.includes(r.id);
+        if (!r.deleted && !has) { localStorage.setItem("customTags", JSON.stringify([...t, r.id])); changed = true; }
+      }
+    });
+    if (changed) {
+      saveLog(); localStorage.setItem(starKey, JSON.stringify([...starred]));
+      updateTicks(); redraw(); if (view !== "map") renderBrowse();
+      document.querySelectorAll("[data-star]").forEach((b) => { const on = starred.has(b.dataset.star); b.classList.toggle("on", on); b.textContent = on ? "\u2605" : "\u2606"; });
+    }
+  }
+  async function pushBatch(batch) {
+    const res = await http("POST", "/api/device/changes", { records: batch, since: S.cursor });
+    if (res.status === 422 && batch.length > 1) { // one bad record must not block the rest
+      for (const r of batch) await pushBatch([r]);
+      return null;
+    }
+    if (res.status === 422) { S.rejected.push({ rec: batch[0], why: (res.json && res.json.detail) || "rejected" }); delete S.outbox[batch[0].kind + "|" + batch[0].id]; return null; }
+    return res;
+  }
+  async function sync() {
+    const { key } = syncCfg();
+    if (!key || syncing) { renderSyncStatus(); return; }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) { S.error = "Offline"; renderSyncStatus(); return; }
+    syncing = true; S.error = ""; renderSyncStatus();
+    try {
+      if (!S.seeded) seedOutbox();
+      for (let guard = 0; guard < 20; guard++) {
+        const batch = Object.values(S.outbox).slice(0, 200);
+        let res;
+        if (batch.length) res = await pushBatch(batch); else { const g = await http("GET", `/api/device/changes?since=${S.cursor}`); res = g.status === 200 ? g : null; if (!res) throw Object.assign(new Error("http"), { status: g.status }); }
+        if (!res) continue;
+        if (res.status !== 200) throw Object.assign(new Error("http"), { status: res.status });
+        batch.forEach((r) => { const k = r.kind + "|" + r.id; if (S.outbox[k] && S.outbox[k].updated === r.updated) delete S.outbox[k]; });
+        applyRemote(res.json.records || []); S.cursor = res.json.cursor; saveSync();
+        if (!Object.keys(S.outbox).length) break;
+      }
+      S.last = Date.now();
+    } catch (e) {
+      S.error = e.status === 401 || e.status === 403 ? "The sync key was rejected" : e.status ? `Server error ${e.status}` : "Offline";
+    }
+    syncing = false; saveSync(); renderSyncStatus();
+  }
+  function syncStatusText() {
+    const { key } = syncCfg(), n = Object.keys(S.outbox).length;
+    if (!key) return "Not set up. Paste the sync key to back up your ticks and share them between phones.";
+    if (syncing) return "Syncing\u2026";
+    const ago = S.last ? (() => { const m = Math.round((Date.now() - S.last) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; })() : "never";
+    return `${S.error ? S.error + ". " : ""}${n ? `${n} change${n === 1 ? "" : "s"} waiting. ` : ""}Last synced ${ago}.${S.rejected.length ? ` ${S.rejected.length} rejected.` : ""}`;
+  }
+  function renderSyncStatus() { const el = document.getElementById("syncStatus"); if (el) el.textContent = syncStatusText(); }
+  function syncCard() {
+    const { url, key } = syncCfg();
+    return `<div class="sec synccard"><h3>Sync</h3><div class="note" id="syncStatus">${esc(syncStatusText())}</div>
+      <label class="field">Sync key<input id="syncKey" type="password" autocomplete="off" value="${esc(key)}" placeholder="Paste the key from /link-device"></label>
+      <label class="field">Server<input id="syncUrl" type="text" autocomplete="off" value="${esc(url)}"></label>
+      <div class="actions"><button type="button" class="ghost" data-syncsave>Save</button><button type="button" class="primary" data-syncnow>Sync now</button></div></div>`;
+  }
+  function wireSync(root) {
+    const save = () => { localStorage.setItem("syncKey", ($("syncKey").value || "").trim()); localStorage.setItem("syncUrl", ($("syncUrl").value || "").trim()); };
+    root.querySelectorAll("[data-syncsave]").forEach((b) => (b.onclick = () => { save(); S.error = ""; renderSyncStatus(); scheduleSync(200); }));
+    root.querySelectorAll("[data-syncnow]").forEach((b) => (b.onclick = () => { save(); sync(); }));
+  }
+  window.addEventListener("online", () => scheduleSync(500));
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") scheduleSync(500); });
+  setInterval(() => { if (document.visibilityState === "visible") sync(); }, 5 * 60 * 1000);
+  setTimeout(sync, 2500);
+
   // ---------- navigation, filters, modes
+  // ---------- pack chooser: a button in the top bar (map and Browse)
+  const packBtn = $("packBtn");
+  if (packNames.length > 1) {
+    packBtn.hidden = false;
+    const menu = $("packMenu"), closeMenu = () => { menu.hidden = true; dropLayer("packmenu"); };
+    packBtn.onclick = () => {
+      if (!menu.hidden) return closeMenu();
+      menu.innerHTML = `<div class="pm-h">Pack</div>${packNames.map((n) => `<button type="button" data-pack="${esc(n)}" class="${n === currentPack ? "on" : ""}">${esc(n)}${n === currentPack ? " \u2713" : ""}</button>`).join("")}`;
+      menu.querySelectorAll("[data-pack]").forEach((b) => (b.onclick = () => { if (b.dataset.pack === currentPack) return closeMenu(); localStorage.setItem("pack", b.dataset.pack); location.reload(); }));
+      menu.hidden = false; pushLayer("packmenu", closeMenu);
+    };
+  }
   function setView(v) {
     view = v;
     document.querySelectorAll("#nav button").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
-    $("panel").hidden = v === "map"; document.body.classList.toggle("list-view", v !== "map"); closeArea(); $("detail").hidden = true; document.body.classList.remove("sheet-open"); selected = null;
-    $("panel").querySelector("h1").textContent = { walls: "Walls", routes: "Routes", topo: "Topos", photo: "Photos" }[v] || "";
+    $("panel").hidden = v === "map"; document.body.classList.toggle("list-view", v !== "map"); closeArea(); closeDetail();
+    if (v === "map") dropLayer("view"); else pushLayer("view", () => setView("map"));
+    if (v !== "browse") { multi = null; dropLayer("multi"); dropLayer("scope"); } else if (scope.length) pushLayer("scope", scopeBack);
     refresh(false); if (v === "map") map.invalidateSize();
   }
   document.querySelectorAll("#nav button").forEach((b) => (b.onclick = () => setView(b.dataset.view)));
-  document.querySelectorAll("#levels button").forEach((b) => (b.onclick = () => { manualLevel = b.dataset.level; drawTrails(); redraw(); }));
-  document.querySelector("#autoZoom input").onchange = (e) => { autoZoom = e.target.checked; if (!autoZoom) manualLevel = level(); drawTrails(); redraw(); };
-  const openFilters = () => { $("filterSheet").hidden = false; $("scrim").hidden = false; };
-  const closeFilters = () => { $("filterSheet").hidden = true; $("scrim").hidden = true; };
+  const openFilters = () => { $("filterSheet").hidden = false; $("scrim").hidden = false; pushLayer("filters", closeFilters); };
+  const closeFilters = () => { $("filterSheet").hidden = true; $("scrim").hidden = true; dropLayer("filters"); };
   $("filterBtn").onclick = openFilters; $("scrim").onclick = closeFilters; $("apply").onclick = () => { closeFilters(); refresh(view === "map"); };
   $("reset").onclick = () => {
     $("area").value = P.root.id; $("votes").value = 0; typeOn.clear(); typeSet.forEach((t) => typeOn.add(t));
@@ -541,31 +1083,27 @@ function start(P, BASE, packNames, currentPack) {
   applyToggles(); fitAll(); refresh(false);
   setTimeout(() => { map.invalidateSize(); fitAll(); redraw(); }, 350);
 
-  if (packNames.length > 1) {
-    $("packField").hidden = false;
-    $("pack").innerHTML = packNames.map((n) => `<option${n === currentPack ? " selected" : ""}>${esc(n)}</option>`).join("");
-    $("pack").onchange = (e) => { localStorage.setItem("pack", e.target.value); location.reload(); };
-  }
-  window.__crag = { enter3D, exit3D, get m3() { return m3; }, openArea, openRoute, setView, map, get level() { return level(); } }; // handy for debugging over adb
+  window.__crag = { sync, openLog, LOG, starred, S, queueStar, enter3D, exit3D, get m3() { return m3; }, openArea, openRoute, setView, map, get level() { return level(); } }; // handy for debugging over adb
 }
 
 const PACK_DIR = "dev.peterwilliams.cragpack/files/packs";
 function message(html) { document.body.insertAdjacentHTML("beforeend", `<div id="boot">${html}</div>`); }
 
 async function boot() {
-  if (window.PACK) return start(window.PACK, "", [], null); // opened straight from a pack folder
+  if (window.PACK) return start(window.PACK, "", [], null, window.PACKMETA); // opened straight from a pack folder (PACKMETA only for testing)
   const cap = window.Capacitor, FS = cap && cap.Plugins && cap.Plugins.Filesystem;
   if (!FS) return message("<h2>No pack found</h2><p>This page needs a pack's data.js next to it.</p>");
-  let names = [];
+  let names = [], newest = null;
   try {
     const r = await FS.readdir({ path: "packs", directory: "EXTERNAL" });
-    names = r.files.filter((f) => f.type === "directory").map((f) => f.name).sort();
+    const dirs = r.files.filter((f) => f.type === "directory");
+    names = dirs.map((f) => f.name).sort(); newest = dirs.slice().sort((a, b) => (+b.mtime || 0) - (+a.mtime || 0))[0];
   } catch (e) { /* folder not created yet */ }
   if (!names.length) {
     return message(`<h2>No packs yet</h2><p>Copy a pack folder to the phone:</p><pre>adb push data/packs/&lt;name&gt; /sdcard/Android/data/${PACK_DIR}/</pre>`);
   }
   let cur = localStorage.getItem("pack");
-  if (!names.includes(cur)) cur = names[0];
+  if (!names.includes(cur)) cur = newest ? newest.name : names[0]; // never chosen: the pack pushed most recently
   const u = await FS.getUri({ path: "packs/" + cur, directory: "EXTERNAL" });
   const base = cap.convertFileSrc(u.uri).replace(/\/+$/, "") + "/";
   await new Promise((resolve, reject) => {
@@ -573,7 +1111,8 @@ async function boot() {
     s.src = base + "data.js"; s.onload = resolve; s.onerror = () => reject(new Error("data.js missing in " + cur));
     document.head.appendChild(s);
   }).catch((e) => message(`<h2>Pack problem</h2><p>${esc(e.message)}</p>`));
-  if (window.PACK) start(window.PACK, base, names, cur);
+  const metas = await Promise.all(names.map(async (n) => { try { const r = await FS.readFile({ path: "packs/" + n + "/meta.json", directory: "EXTERNAL", encoding: "utf8" }); return JSON.parse(typeof r.data === "string" ? r.data : await r.data.text()); } catch (e) { return null; } }));
+  if (window.PACK) start(window.PACK, base, names, cur, metas);
 }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 boot();

@@ -106,36 +106,49 @@ def submit(requests: list[dict[str, Any]], run_dir: Path) -> str:
     return batch.id
 
 
+def submit_chunked(requests: list[dict[str, Any]], run_dir: Path, chunk: int = 3000) -> list[str]:
+    """Submit in several batches (image payloads can exceed one batch's size limit)."""
+    import anthropic
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    client = anthropic.Anthropic()
+    ids = [client.messages.batches.create(requests=requests[i : i + chunk]).id for i in range(0, len(requests), chunk)]
+    (run_dir / "batch.json").write_text(json.dumps({"ids": ids, "n": len(requests)}))
+    return ids
+
+
 def collect(run_dir: Path, wait: bool = True) -> dict[str, int]:
     import anthropic
 
     client = anthropic.Anthropic()
-    batch_id = json.loads((run_dir / "batch.json").read_text())["id"]
+    meta = json.loads((run_dir / "batch.json").read_text())
+    batch_ids = meta.get("ids") or [meta["id"]]
     while True:
-        batch = client.messages.batches.retrieve(batch_id)
-        if batch.processing_status == "ended" or not wait:
+        batches = [client.messages.batches.retrieve(b) for b in batch_ids]
+        if all(b.processing_status == "ended" for b in batches) or not wait:
             break
         time.sleep(30)
-    if batch.processing_status != "ended":
-        return {"pending": batch.request_counts.processing}
+    if not all(b.processing_status == "ended" for b in batches):
+        return {"pending": sum(b.request_counts.processing for b in batches)}
     ok = bad = 0
     with (run_dir / "results.jsonl").open("w") as out:
-        for item in client.messages.batches.results(batch_id):
-            row: dict[str, Any] = {"custom_id": item.custom_id, "type": item.result.type}
-            if item.result.type == "succeeded":
-                text = "".join(b.text for b in item.result.message.content if b.type == "text")
-                match = re.search(r"\{.*\}", text, re.S)
-                try:
-                    row["parsed"] = json.loads(match.group(0)) if match else None
-                except json.JSONDecodeError:
-                    row["parsed"] = None
-                row["raw"] = text
-                row["usage"] = {"in": item.result.message.usage.input_tokens, "out": item.result.message.usage.output_tokens}
-            if item.result.type == "errored":
-                row["error"] = str(getattr(item.result, "error", ""))[:400]
-            ok += row.get("parsed") is not None
-            bad += row.get("parsed") is None
-            out.write(json.dumps(row) + "\n")
+        for batch_id in batch_ids:
+            for item in client.messages.batches.results(batch_id):
+                row: dict[str, Any] = {"custom_id": item.custom_id, "type": item.result.type}
+                if item.result.type == "succeeded":
+                    text = "".join(b.text for b in item.result.message.content if b.type == "text")
+                    match = re.search(r"\{.*\}", text, re.S)
+                    try:
+                        row["parsed"] = json.loads(match.group(0)) if match else None
+                    except json.JSONDecodeError:
+                        row["parsed"] = None
+                    row["raw"] = text
+                    row["usage"] = {"in": item.result.message.usage.input_tokens, "out": item.result.message.usage.output_tokens}
+                if item.result.type == "errored":
+                    row["error"] = str(getattr(item.result, "error", ""))[:400]
+                ok += row.get("parsed") is not None
+                bad += row.get("parsed") is None
+                out.write(json.dumps(row) + "\n")
     return {"ok": ok, "failed": bad}
 
 
@@ -148,10 +161,20 @@ def prepare(areas: list[str], model: str, mode: str = "tags") -> tuple[dict[str,
     return data, build_requests(data, model, mode)
 
 
-def apply_to_pack(tag_run: Path | None, summary_run: Path | None, pack_dir: Path) -> dict[str, int]:
+def apply_to_pack(tag_run: Path | None, summary_run: Path | None, pack_dir: Path, photo_run: Path | None = None) -> dict[str, int]:
     """Write ``enrich.js`` into a built pack from collected runs. Tags carry their evidence quote; raw text is untouched."""
-    out: dict[str, Any] = {"routes": {}, "areas": {}}
+    out: dict[str, Any] = {"routes": {}, "areas": {}, "photos": {}}
     allowed = set(TAGS)
+    old = pack_dir / "enrich.js"
+    if old.exists():  # keep earlier parts when only one run is applied
+        try:
+            out.update({k: v for k, v in json.loads(old.read_text().split("=", 1)[1].rstrip().rstrip(";")).items() if k in out})
+        except (ValueError, IndexError):
+            pass
+    if tag_run is not None:
+        out["routes"] = {}
+    if summary_run is not None:
+        out["areas"] = {}
 
     def rows(run: Path | None):
         if run is None or not (run / "results.jsonl").exists():
@@ -172,8 +195,13 @@ def apply_to_pack(tag_run: Path | None, summary_run: Path | None, pack_dir: Path
     for parsed, wid in rows(summary_run):
         if parsed.get("wall_summary"):
             out["areas"][wid] = parsed["wall_summary"]
+    if photo_run is not None:
+        out["photos"] = {}
+        for parsed, pid in rows(photo_run):
+            if parsed.get("label") in PHOTO_LABELS:
+                out["photos"][pid.removeprefix("photo-")] = parsed["label"]
     (pack_dir / "enrich.js").write_text("window.ENRICH = " + json.dumps(out, separators=(",", ":")) + ";\n", encoding="utf-8")
-    return {"routes": len(out["routes"]), "walls": len(out["areas"])}
+    return {"routes": len(out["routes"]), "walls": len(out["areas"]), "photos": len(out["photos"])}
 
 
 # Batch API prices in USD per million tokens (input, output), from Anthropic's pricing page.
@@ -185,3 +213,54 @@ def worst_case_cost(est: dict[str, float], model: str) -> float:
     key = next((k for k in BATCH_PRICES if k in model), "opus")
     pin, pout = BATCH_PRICES[key]
     return (est["input_tokens_est"] * pin + est["output_tokens_cap"] * pout) / 1e6
+
+
+# ---------- photo classification (vision): decides gallery order, never hides a photo
+PHOTO_LABELS = ["topo", "labelled_wall", "wall", "climber", "other"]
+PHOTO_SYSTEM = """You classify one Mountain Project photo for a crag guide. Return JSON only: {"label": ..., "why": ...}.
+Labels:
+- topo: a photo with route lines or numbers drawn over the rock.
+- labelled_wall: a photo of a cliff or boulder with text labels (route names or grades) added, but no drawn lines.
+- wall: a clear plain photo of the cliff, wall or boulder itself, useful for seeing where routes are.
+- climber: a person climbing, belaying or posing is the main subject, so the rock is secondary.
+- other: scenery, camp, car, close-up of holds or gear, people at the base, anything else.
+"why" is under 12 words. The caption is only a hint; trust the image."""
+
+
+def build_photo_requests(pack_dir: Path, photos: list[dict[str, Any]], model: str) -> list[dict[str, Any]]:
+    import base64
+
+    reqs, seen = [], set()
+    for p in photos:
+        if p["id"] in seen:  # the same photo can be attached to several routes or areas
+            continue
+        seen.add(p["id"])
+        f = pack_dir / "photos" / "thumb" / f'{p["id"]}.jpg'
+        if not f.exists():
+            continue
+        data = base64.standard_b64encode(f.read_bytes()).decode()
+        reqs.append({"custom_id": f'photo-{p["id"]}', "params": {
+            "model": model, "max_tokens": 120, **_thinking_params(model), "system": PHOTO_SYSTEM,
+            "messages": [{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}},
+                {"type": "text", "text": f'Caption: {p.get("title") or "(none)"}\nMountain Project already flags this as a topo: {p["kind"] == "topo"}'},
+            ]}]}})
+    return reqs
+
+
+def classify_sync(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Run a few requests directly (not as a batch) for a quick test."""
+    import anthropic
+
+    client = anthropic.Anthropic()
+    out = []
+    for r in requests:
+        msg = client.messages.create(**r["params"])
+        text = "".join(b.text for b in msg.content if b.type == "text")
+        m = re.search(r"\{.*\}", text, re.S)
+        try:
+            parsed = json.loads(m.group(0)) if m else None
+        except json.JSONDecodeError:
+            parsed = None
+        out.append({"id": r["custom_id"].removeprefix("photo-"), "parsed": parsed, "usage": [msg.usage.input_tokens, msg.usage.output_tokens]})
+    return out
