@@ -1,0 +1,19 @@
+{
+  "name": "crag-pack-app",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Android shell for offline Mountain Project crag packs",
+  "scripts": {
+    "viewer:copy": "rm -rf www && mkdir -p www && cp -R ../src/mountainproject/pack/assets/. www/",
+    "android:apk": "npm run viewer:copy && cap sync android && cd android && ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.0",
+    "@capacitor/core": "^9.1.0",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/geolocation": "^9.0.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.1.0"
+  }
+}
