@@ -226,7 +226,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   setBase(Object.keys(base)[0]);
   map.attributionControl.setPrefix(false);
   if (P.hasTrails) map.attributionControl.addAttribution("Trails © OpenStreetMap contributors");
-  map.on("click", () => { if (!$("detail").hidden) closeDetail(); });
+  map.on("click", () => { if (!$("detail").hidden) closeDetail(); closePeek(); });
 
   // ---------- back gesture: every overlay (3D, list tab, wall page, route sheet, filters, photo) is a layer.
   // In the Android app (Capacitor App plugin) the system back gesture closes the topmost layer and only exits when
@@ -378,13 +378,13 @@ function start(P, BASE, packNames, currentPack, packMeta) {
       if (lv === "packs") return; // pack pills are drawn with the labels
       const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#1f5c43";
       if (lv === "walls") P.areas.filter((a) => isWall(a) && wallPos[a.id]).forEach((a) =>
-        L.circleMarker(wallPos[a.id], hotArea(a.id) ? { radius: 9, color: "#fff", weight: 2, fillColor: GOLD, fillOpacity: 1, bubblingMouseEvents: false } : { radius: 7, color: "#fff", weight: 2, fillColor: accent, fillOpacity: 1, bubblingMouseEvents: false }).on("click", () => openArea(a.id)).addTo(routeLayer));
+        L.circleMarker(wallPos[a.id], hotArea(a.id) ? { radius: 9, color: "#fff", weight: 2, fillColor: GOLD, fillOpacity: 1, bubblingMouseEvents: false } : { radius: 7, color: "#fff", weight: 2, fillColor: accent, fillOpacity: 1, bubblingMouseEvents: false }).on("click", () => peekWall(a.id)).addTo(routeLayer));
       else groups.forEach((g) => L.circleMarker(g.pos, { radius: 6 + Math.min(10, Math.sqrt(g.routes)), color: g.walls.some((w) => hotArea(w.id)) ? GOLD : "#fff", weight: g.walls.some((w) => hotArea(w.id)) ? 4 : 2, fillColor: accent, fillOpacity: 0.9, bubblingMouseEvents: false })
         .on("click", () => map.fitBounds(L.latLngBounds(g.walls.map((w) => wallPos[w.id])).pad(0.5), { maxZoom: 18 })).addTo(routeLayer));
       return;
     }
     const z = map.getZoom(), radius = z >= 18 ? 8 : z >= 16 ? 6.5 : 5, spread = z >= SPREAD_ZOOM;
-    const byPos = new Map(); lastVisible.forEach((r) => { const k = r.lat + "," + r.lon; (byPos.get(k) || byPos.set(k, []).get(k)).push(r); });
+    const byPos = new Map(), vb = map.getBounds().pad(0.3); lastVisible.forEach((r) => { if (!vb.contains([r.lat, r.lon]) && r.id !== selected) return; const k = r.lat + "," + r.lon; (byPos.get(k) || byPos.set(k, []).get(k)).push(r); });
     const dots = [], clusters = [];
     byPos.forEach((g) => { if (g.length === 1 || spread || g.some((r) => r.id === selected)) dots.push(...g); else clusters.push(g); });
     lastPos = layoutStacks(dots); clusterList = clusters;
@@ -396,7 +396,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     dots.forEach((r) => {
       const sel = r.id === selected, hot = starred.has("r:" + r.id);
       L.circleMarker(lastPos.get(r.id), { radius: sel ? radius + 3 : hot ? radius + 2 : radius, color: sel ? "#111" : hot ? GOLD : ringOf(r), weight: sel ? 3 : hot ? 4 : 1.5, fillColor: color(r), fillOpacity: 1, bubblingMouseEvents: false })
-        .on("click", () => openRoute(r.id)).addTo(routeLayer);
+        .on("click", () => peekRoute(r.id)).addTo(routeLayer);
     });
   }
   function drawLabels() { // greedy and collision-free: most routes first; anything that would overlap is skipped
@@ -413,7 +413,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
       const text = short(a.n), w = text.length * 6.3 + 20, p = map.latLngToContainerPoint(pos);
       if (!free(p.x, p.y + 22, w)) return;
       L.marker(pos, { icon: L.divIcon({ className: "", html: `<div class="${cls}${hotArea(a.id) ? " hot" : ""}">${hotArea(a.id) ? "\u2605 " : ""}${esc(text)}</div>`, iconSize: [0, 0] }), keyboard: false, bubblingMouseEvents: false })
-        .on("click", () => openArea(a.id)).addTo(labelLayer);
+        .on("click", () => peekWall(a.id)).addTo(labelLayer);
     };
     const lv = level();
     if (lv === "packs") {
@@ -441,7 +441,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
       clusterList.forEach((g) => { const a = areaById[g[0].area]; if (a) wallLabel(a, "pin-lbl"); }); // wall names above the numbered circles
       lastVisible.filter((r) => lastPos.has(r.id)).sort((a, b) => (b.votes || 0) - (a.votes || 0)).forEach((r) => {
         const p = map.latLngToContainerPoint(lastPos.get(r.id)), text = r.n + (r.g ? "  " + r.g : ""), w = text.length * 6.3 + 16;
-        if (free(p.x + w / 2 + 10, p.y + 12, w)) L.marker(lastPos.get(r.id), { icon: L.divIcon({ className: "", html: `<div class="lbl route${starred.has("r:" + r.id) ? " hot" : ""}">${starred.has("r:" + r.id) ? "\u2605 " : ""}${esc(text)}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(labelLayer);
+        if (free(p.x + w / 2 + 10, p.y + 12, w)) L.marker(lastPos.get(r.id), { icon: L.divIcon({ className: "", html: `<div class="lbl route${starred.has("r:" + r.id) ? " hot" : ""}">${starred.has("r:" + r.id) ? "\u2605 " : ""}${esc(text)}</div>`, iconSize: [0, 0] }), keyboard: false, bubblingMouseEvents: false }).on("click", () => peekRoute(r.id)).addTo(labelLayer);
       });
     }
   }
@@ -494,13 +494,13 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     m3Markers.forEach((m) => m.remove()); m3Markers = [];
     const lv = level(), feats = [], mark = (pos, html, cls, onclick) => {
       const el = document.createElement("div"); el.className = cls; el.innerHTML = html; el.onclick = (e) => { e.stopPropagation(); onclick(); };
-      m3Markers.push(new maplibregl.Marker({ element: el, anchor: "bottom" }).setLngLat([pos[1], pos[0]]).addTo(m3));
+      m3Markers.push(new maplibregl.Marker({ element: el, anchor: "bottom", opacityWhenCovered: "0.7" }).setLngLat([pos[1], pos[0]]).addTo(m3));
     };
     const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#1f5c43";
     if (lv === "routes") {
       // routes that share one spot: a numbered circle when zoomed out, spread into separate dots when close (same rule as the flat map)
       const spread = m3.getZoom() + 1 >= SPREAD_ZOOM, bnd = m3.getBounds(), pad = 0.01;
-      const byPos = new Map(); lastVisible.forEach((r) => { const k = r.lat + "," + r.lon; (byPos.get(k) || byPos.set(k, []).get(k)).push(r); });
+      const byPos = new Map(); lastVisible.forEach((r) => { if ((r.lon < bnd.getWest() - pad || r.lon > bnd.getEast() + pad || r.lat < bnd.getSouth() - pad || r.lat > bnd.getNorth() + pad) && r.id !== selected) return; const k = r.lat + "," + r.lon; (byPos.get(k) || byPos.set(k, []).get(k)).push(r); });
       const clusters = [], spacing = 17;
       const fe = (r, lon, lat) => feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [lon, lat] }, properties: { id: r.id, r: r.id === selected ? 9 : starred.has("r:" + r.id) ? 8 : 6, c: color(r), k: ringOf(r), s: starred.has("r:" + r.id) ? 1 : 0 } });
       byPos.forEach((g) => {
@@ -514,17 +514,17 @@ function start(P, BASE, packNames, currentPack, packMeta) {
         const n = g.length, sz = n < 10 ? 28 : n < 100 ? 34 : 40, el = document.createElement("div"), pos = [g[0].lat, g[0].lon];
         el.className = "clu" + (g.some((r) => starred.has("r:" + r.id)) ? " hot" : ""); el.style.width = el.style.height = sz + "px"; el.textContent = n;
         el.onclick = (e) => { e.stopPropagation(); m3.easeTo({ center: [pos[1], pos[0]], zoom: Math.max(m3.getZoom(), SPREAD_ZOOM - 1), duration: 700 }); };
-        m3Markers.push(new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([pos[1], pos[0]]).addTo(m3));
+        m3Markers.push(new maplibregl.Marker({ element: el, anchor: "center", opacityWhenCovered: "0.85" }).setLngLat([pos[1], pos[0]]).addTo(m3));
       });
       placeLabels(clusters.map((g) => ({ g, hot: false, n: g.length })), (x) => [x.g[0].lat, x.g[0].lon], (x) => short((areaById[x.g[0].area] || {}).n || ""), 16, (x, pos, text) => {
-        const el = document.createElement("div"); el.className = "m3-pin"; el.textContent = text; el.onclick = (e) => { e.stopPropagation(); openArea(x.g[0].area); };
-        m3Markers.push(new maplibregl.Marker({ element: el, anchor: "top", offset: [0, 20] }).setLngLat([pos[1], pos[0]]).addTo(m3));
+        const el = document.createElement("div"); el.className = "m3-pin"; el.textContent = text; el.onclick = (e) => { e.stopPropagation(); peekWall(x.g[0].area); };
+        m3Markers.push(new maplibregl.Marker({ element: el, anchor: "top", offset: [0, 20], opacityWhenCovered: "0.7" }).setLngLat([pos[1], pos[0]]).addTo(m3));
       }, null);
     } else if (lv === "walls") {
       // few labels: only walls in view, busiest/starred first, and none that would overlap a label already placed; the rest are small dots
       const cand = P.areas.filter((a) => isWall(a) && wallPos[a.id]).map((a) => ({ a, hot: hotArea(a.id), n: wallCount()[a.id] || 0 }));
       placeLabels(cand, (x) => wallPos[x.a.id], (x) => (x.hot ? "\u2605 " : "") + short(x.a.n), 20,
-        (x, pos, text) => mark(pos, esc(text), "m3-pin" + (x.hot ? " hot" : ""), () => openArea(x.a.id)),
+        (x, pos, text) => mark(pos, esc(text), "m3-pin" + (x.hot ? " hot" : ""), () => peekWall(x.a.id)),
         (x, pos) => feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [pos[1], pos[0]] }, properties: { area: x.a.id, r: 4, c: accent, s: 0 } }));
     } else {
       placeLabels(groups.map((g) => ({ g, hot: false, n: g.walls.length })), (x) => x.g.pos, (x) => x.g.n, 14,
@@ -543,8 +543,8 @@ function start(P, BASE, packNames, currentPack, packMeta) {
       m3.on("rotate", onRotate); m3.on("load", () => {
         m3Ready = true;
         m3.setTerrain({ source: "dem", exaggeration: Math.max(0.01, +SET.terrain) });
-        m3.on("click", "dots", (e) => { const p = e.features[0].properties; if (p.area) openArea(p.area); else openRoute(p.id); });
-        m3.on("click", (e) => { if (!$("detail").hidden && !m3.queryRenderedFeatures(e.point, { layers: ["dots"] }).length) closeDetail(); });
+        m3.on("click", "dots", (e) => { const p = e.features[0].properties; if (p.area) peekWall(p.area); else peekRoute(p.id); });
+        m3.on("click", (e) => { if (!m3.queryRenderedFeatures(e.point, { layers: ["dots"] }).length) { if (!$("detail").hidden) closeDetail(); closePeek(); } });
         m3.on("mouseenter", "dots", () => (m3.getCanvas().style.cursor = "pointer"));
         let rt = 0; m3.on("moveend", () => { clearTimeout(rt); rt = setTimeout(render3D, 150); });
         if (window.TRAILS) {
@@ -952,6 +952,78 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     const chips = (e.t || []).map(([t, q]) => `<button type="button" class="chip tagchip" data-q="${esc(q || "")}">${esc(t)}</button>`).join("");
     const op = e.o ? `<div class="note">Commenters say it's ${esc(e.o === "soft" ? "soft" : e.o === "hard" ? "hard" : "fair")} for the grade${e.oq ? `: "${esc(e.oq)}"` : ""}</div>` : "";
     return `<div class="sec"><h3>Style <small>auto-tagged from the text below · tap a tag for the quote</small></h3><div class="chips">${chips}</div><div class="note" id="tagq"></div>${op}</div>`;
+  }
+  // ---------- map tap on a route: small preview card with photos, description and the routes next door
+  function peekRoute(id, pan) {
+    const r = routeById[id]; if (!r) return;
+    const wasOpen = !$("peek").hidden; selected = id;
+    const sibs = routesByArea[r.area] || [], idx = sibs.findIndex((s) => s.id === id);
+    const pics = ranked((photosBy["route:" + id] || []).concat(photosBy["area:" + r.area] || []).filter(hasImg)).slice(0, 8);
+    const facts = [(r.types || []).join(" \u00b7 "), r.ft ? fmtLen(r.ft) : "", r.pitches ? `${r.pitches} pitches` : "", r.stars ? `${st1(r.stars)} \u2605 (${r.votes})` : ""].filter(Boolean).join("  \u00b7  ");
+    const desc = String(r.desc || "").replace(/\s+/g, " ").trim();
+    const pk = $("peek");
+    pk.innerHTML = `<div class="pk-top"><span class="grade-pill">${esc(r.g || "?")}</span><div class="pk-t"><b>${esc(r.n)}</b><small>${esc(areaPath(r.area))}</small></div>${starBtn("r:" + id)}<button type="button" class="icon" data-pkclose aria-label="Close">&times;</button></div>
+      ${facts ? `<div class="pk-f">${esc(facts)}</div>` : ""}
+      ${pics.length ? `<div class="pk-pics">${pics.map((p) => `<img data-pp="${p.id}" loading="lazy" src="${photoSrc(p, false)}">`).join("")}</div>` : ""}
+      ${desc ? `<div class="pk-d">${esc(desc)}</div>` : ""}
+      <div class="pk-nav"><button type="button" class="icon" data-pkstep="-1" ${idx <= 0 ? "disabled" : ""} aria-label="Previous route">&#8249;</button>
+        <div class="neighbors" id="pkn">${sibs.map((s) => `<button data-pn="${s.id}" class="${s.id === id ? "cur" : ""}"><span class="nm">${esc(s.n)}</span><small>${esc(s.g || "")}</small></button>`).join("")}</div>
+        <button type="button" class="icon" data-pkstep="1" ${idx < 0 || idx >= sibs.length - 1 ? "disabled" : ""} aria-label="Next route">&#8250;</button></div>
+      <button type="button" class="pill pk-open" data-pkopen>Open full page \u203a</button>`;
+    pk.hidden = false; document.body.classList.add("peek-open"); if (!wasOpen) pushLayer("peek", closePeek);
+    pk.querySelector("[data-pkclose]").onclick = closePeek;
+    pk.querySelector("[data-pkopen]").onclick = () => { const i = id; closePeek(true); openRoute(i); };
+    pk.querySelectorAll("[data-pkstep]").forEach((b) => (b.onclick = () => { const s = sibs[idx + +b.dataset.pkstep]; if (s) peekRoute(s.id, true); }));
+    pk.querySelectorAll("[data-pn]").forEach((b) => (b.onclick = () => peekRoute(b.dataset.pn, true)));
+    pk.querySelectorAll("[data-star]").forEach((b) => (b.onclick = () => toggleStar(b.dataset.star)));
+    pk.querySelectorAll("img[data-pp]").forEach((im) => (im.onclick = () => showPhoto(P.photos.find((p) => p.id === im.dataset.pp))));
+    const cur = pk.querySelector(".neighbors .cur"); if (cur) cur.scrollIntoView({ inline: "center", block: "nearest" });
+    if (pan && r.lat != null) {
+      const pos = lastPos.get(id) || [r.lat, r.lon];
+      const up = ($("peek").offsetHeight || 220) / 2 + 20; // keep the dot in the part of the map the card leaves free
+      if (m3 && !$("map3d").hidden) m3.easeTo({ center: [pos[1], pos[0]], offset: [0, -up], duration: 500 });
+      else { const q = map.project(pos); map.panTo(map.unproject([q.x, q.y + up]), { animate: true }); }
+    }
+    redraw();
+  }
+  function closePeek(keepSel) {
+    if ($("peek").hidden) return;
+    $("peek").hidden = true; document.body.classList.remove("peek-open"); dropLayer("peek");
+    if (keepSel !== true) { selected = null; redraw(); }
+  }
+  // map tap on a wall: same card as a route, with the wall's photos and summary and the nearest walls to step through
+  let pkWalls = [];
+  function peekWall(id, pan, keep) {
+    const a = areaById[id]; if (!a) return;
+    if (!keep || !pkWalls.includes(id)) pkWalls = [id, ...nearbyWalls(id).map((x) => x.w.id)];
+    const wasOpen = !$("peek").hidden; selected = null;
+    const rs = routesIn(id), tc = {}; rs.forEach((r) => { const t = (r.types || [])[0]; if (t) tc[t] = (tc[t] || 0) + 1; });
+    const facts = [`${rs.length} route${rs.length === 1 ? "" : "s"}`, ...Object.entries(tc).sort((p, q) => q[1] - p[1]).slice(0, 4).map(([t, n]) => `${t === "TR" ? "Top rope" : t} ${n}`)].join("  \u00b7  ");
+    const pics = ranked(photosIn(id).filter(hasImg)).slice(0, 8), idx = pkWalls.indexOf(id);
+    const desc = String(EN.areas[id] || a.desc || "").replace(/\s+/g, " ").trim();
+    const pk = $("peek");
+    pk.innerHTML = `<div class="pk-top"><div class="pk-t"><b>${esc(short(a.n))}</b><small>${esc(areaPath(a.parent))}</small></div>${starBtn("a:" + id)}<button type="button" class="icon" data-pkclose aria-label="Close">&times;</button></div>
+      <div class="pk-f">${esc(facts)}</div>
+      ${pics.length ? `<div class="pk-pics">${pics.map((p) => `<img data-pp="${p.id}" loading="lazy" src="${photoSrc(p, false)}">`).join("")}</div>` : ""}
+      ${desc ? `<div class="pk-d">${esc(desc)}</div>` : ""}
+      ${pkWalls.length > 1 ? `<div class="pk-nav"><button type="button" class="icon" data-pkstep="-1" ${idx <= 0 ? "disabled" : ""} aria-label="Previous wall">&#8249;</button>
+        <div class="neighbors" id="pkn">${pkWalls.map((w) => `<button data-pw="${w}" class="${w === id ? "cur" : ""}"><span class="nm">${esc(short(areaById[w].n))}</span><small>${routesIn(w).length} routes</small></button>`).join("")}</div>
+        <button type="button" class="icon" data-pkstep="1" ${idx >= pkWalls.length - 1 ? "disabled" : ""} aria-label="Next wall">&#8250;</button></div>` : ""}
+      <button type="button" class="pill pk-open" data-pkopen>Open wall page \u203a</button>`;
+    pk.hidden = false; document.body.classList.add("peek-open"); if (!wasOpen) pushLayer("peek", closePeek);
+    pk.querySelector("[data-pkclose]").onclick = closePeek;
+    pk.querySelector("[data-pkopen]").onclick = () => { closePeek(true); openArea(id); };
+    pk.querySelectorAll("[data-pkstep]").forEach((b) => (b.onclick = () => { const w = pkWalls[idx + +b.dataset.pkstep]; if (w) peekWall(w, true, true); }));
+    pk.querySelectorAll("[data-pw]").forEach((b) => (b.onclick = () => peekWall(b.dataset.pw, true, true)));
+    pk.querySelectorAll("[data-star]").forEach((b) => (b.onclick = () => toggleStar(b.dataset.star)));
+    pk.querySelectorAll("img[data-pp]").forEach((im) => (im.onclick = () => showPhoto(P.photos.find((p) => p.id === im.dataset.pp))));
+    const cur = pk.querySelector(".neighbors .cur"); if (cur) cur.scrollIntoView({ inline: "center", block: "nearest" });
+    if (pan && wallPos[id]) {
+      const pos = wallPos[id], up = ($("peek").offsetHeight || 220) / 2 + 20;
+      if (m3 && !$("map3d").hidden) m3.easeTo({ center: [pos[1], pos[0]], offset: [0, -up], duration: 500 });
+      else { const q = map.project(pos); map.panTo(map.unproject([q.x, q.y + up]), { animate: true }); }
+    }
+    redraw();
   }
   function openRoute(id) {
     const r = routeById[id]; if (!r) return;
