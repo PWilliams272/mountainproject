@@ -26,6 +26,7 @@
 <div id="packMenu" hidden></div>
 <div id="savedMenu" hidden></div>
 <button id="packChip" type="button" hidden></button>
+<div id="keyWrap"><div id="keyBox" hidden></div><button id="keyBtn" type="button">Key</button></div>
 <div id="m3Set" hidden><div class="m3s-h">3D terrain</div><label>Hill height <b id="m3sv"></b><input id="m3sr" type="range" min="0" max="2" step="0.1"></label><button id="m3sx" type="button" class="linkbtn">Reset</button></div>
 <div id="map3d" hidden></div>
 <button id="btn3d" class="fab" type="button" aria-label="3D view"><b>3D</b></button>
@@ -48,7 +49,8 @@
 </section>
 
 <section id="panel" hidden>
-  <div id="bTabs" class="seg"></div>
+  <div id="splitGrip" role="separator" aria-orientation="horizontal" aria-label="Drag to resize the map and list"><i></i></div>
+  <div id="bHead"><div id="bTabs" class="seg"></div><button id="splitBtn" class="pill" type="button" aria-label="Show map above the list" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M3.5 12h17"/><path d="m8 9 2.5-2 3 2.5L16 7" /></svg></button></div>
   <div id="bScope" hidden></div>
   <div id="list"></div>
   <div id="multiBar" hidden><button id="multiCancel" class="ghost" type="button">Cancel</button><button id="multiGo" class="primary" type="button"></button></div>

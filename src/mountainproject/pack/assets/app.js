@@ -23,8 +23,21 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     el.querySelectorAll(".cm-body.clamp:not(.over)").forEach((b) => { if (b.offsetParent && b.scrollHeight > b.clientHeight + 4) { b.classList.add("over"); const m = document.createElement("button"); m.type = "button"; m.className = "cm-more"; m.textContent = "Read more"; m.onclick = () => { b.classList.remove("clamp", "over"); m.remove(); }; b.after(m); } });
     el.querySelectorAll("[data-allcm]").forEach((b) => (b.onclick = () => { const box = b.parentElement; box.classList.add("all"); b.remove(); wireComments(box); }));
   }
-  const COLORS = { Sport: "#e5484d", Trad: "#3e63dd", TR: "#30a46c", Boulder: "#8e4ec6", Other: "#889096" };
-  const color = (r) => COLORS[(r.types || []).find((t) => COLORS[t]) || "Other"];
+  // Route-type colours. "pastel" is also what the list pills use; the others are tinted down for the pills.
+  const PALETTES = {
+    pastel: { name: "Pastel", f: { Sport: "#fbd9d6", Trad: "#d6e3fb", TR: "#d3efdd", Boulder: "#e6dbf7", Aid: "#fde8c8", Mixed: "#d9eef0", Other: "#e3e3df" }, s: { Sport: "#d9726b", Trad: "#5b83d6", TR: "#4aa874", Boulder: "#8a63c4", Aid: "#d9962e", Mixed: "#4aa3ab", Other: "#9a9a94" } },
+    bold: { name: "Bold", f: { Sport: "#e5484d", Trad: "#3e63dd", TR: "#30a46c", Boulder: "#8e4ec6", Aid: "#e08a1e", Mixed: "#2a9fa8", Other: "#889096" } },
+    safe: { name: "Colour-blind safe", f: { Sport: "#E69F00", Trad: "#0072B2", TR: "#009E73", Boulder: "#CC79A7", Aid: "#8a8a8a", Mixed: "#56B4E9", Other: "#9a9a9a" } },
+    desert: { name: "Desert", f: { Sport: "#c8553d", Trad: "#2f6f73", TR: "#8a9a3a", Boulder: "#7b4b94", Aid: "#a08a6a", Mixed: "#5a8a9a", Other: "#9a9488" } }
+  };
+  let COLORS = PALETTES.pastel.f, STROKES = PALETTES.pastel.s;
+  const mixWhite = (hex, k) => { const n = parseInt(hex.slice(1), 16), m = (x) => Math.round(x + (255 - x) * k); return `rgb(${m(n >> 16)},${m((n >> 8) & 255)},${m(n & 255)})`; };
+  const ACCENTS = { green: null, purple: { l: "#5b3f9e", d: "#b9a0ee" }, blue: { l: "#1f5f99", d: "#7fb4ee" }, teal: { l: "#136b6b", d: "#6cc6c6" }, orange: { l: "#b5541a", d: "#f0a070" }, rose: { l: "#a8325a", d: "#ec8fb0" } };
+  const TYPE_LABEL = { Sport: "Sport", Trad: "Trad", TR: "TR", Boulder: "Boulder", Aid: "Aid", Mixed: "Mixed" };
+  const typeTag = (r) => { const t = (r.types || []).find((x) => TYPE_LABEL[x]); return t ? `<span class="tt t-${t}">${TYPE_LABEL[t]}</span>` : ""; };
+  const typeOf = (r) => (r.types || []).find((t) => COLORS[t] && t !== "Other") || "Other";
+  const color = (r) => COLORS[typeOf(r)];
+  const ringOf = (r) => (STROKES ? STROKES[typeOf(r)] : "#fff");
   const short = (n) => String(n).replace(/ (Rock |Boulder(ing|s)? )?Climbing$/, "");
 
   // ---------- indexes
@@ -73,10 +86,19 @@ function start(P, BASE, packNames, currentPack, packMeta) {
 
   // ---------- stars (saved on the phone, per pack): "r:<id>" for routes, "a:<id>" for walls and areas
   // ---------- settings (typical app preferences, saved on the phone)
-  let SET = { theme: "system", units: "imperial", bounds: "on", terrain: 1.0 };
+  let SET = { theme: "system", units: "imperial", bounds: "on", terrain: 1.0, palette: "pastel", accent: "green" };
   try { Object.assign(SET, JSON.parse(localStorage.getItem("settings") || "{}")); } catch (e) { /* keep defaults */ }
-  function applySettings() { if (SET.theme === "system") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = SET.theme; }
+  function applySettings() {
+    const root = document.documentElement;
+    if (SET.theme === "system") delete root.dataset.theme; else root.dataset.theme = SET.theme;
+    const dark = SET.theme === "dark" || (SET.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches), ac = ACCENTS[SET.accent || "green"];
+    if (ac) { root.style.setProperty("--accent", dark ? ac.d : ac.l); root.style.setProperty("--accent-ink", dark ? "#14110f" : "#ffffff"); } else { root.style.removeProperty("--accent"); root.style.removeProperty("--accent-ink"); }
+    const pal = PALETTES[SET.palette] || PALETTES.pastel; COLORS = pal.f; STROKES = pal.s || null;
+    Object.keys(pal.f).forEach((t) => root.style.setProperty("--t-" + t, pal.s ? pal.f[t] : mixWhite(pal.f[t], 0.72)));
+  }
   applySettings();
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applySettings());
+  const st1 = (x) => +(+x).toFixed(1);
   const fmtLen = (ft) => SET.units === "metric" ? `${Math.round(ft * 0.3048)} m` : `${ft} ft`;
   const starKey = "stars:" + (currentPack || P.root.name);
   let saved = []; try { saved = JSON.parse(localStorage.getItem(starKey) || "[]"); } catch (e) { /* ignore */ }
@@ -108,8 +130,10 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   const areaOf = {}, wallsOfArea = {};
   wallsAll.forEach((w) => { const p = pathOf(w.id); areaOf[w.id] = (p[AREA_DEPTH] || p[p.length - 1]).id; (wallsOfArea[areaOf[w.id]] ||= []).push(w); });
   const areaIds = Object.keys(wallsOfArea);
-  let scope = []; // areas the Browse tabs are limited to; empty means everywhere
-  const inScope = (id) => !scope.length || scope.some((s) => inArea(id, s));
+  let scope = [], routeScope = new Set(), routeAreas = []; // areas (and single routes) the Browse tabs are limited to; empty means everywhere
+  const hasScope = () => scope.length > 0 || routeScope.size > 0;
+  const inScope = (id) => !hasScope() || scope.some((s) => inArea(id, s)) || routeAreas.some((a) => inArea(a, id) || inArea(id, a));
+  const inScopeR = (r) => !hasScope() || scope.some((s) => inArea(r.area, s)) || routeScope.has(r.id);
 
   // ---------- filter controls
   const gradeLabels = (sys) => {
@@ -123,9 +147,9 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     $(maxId).innerHTML = g.map(([k, l], i) => `<option value="${k}"${i === g.length - 1 ? " selected" : ""}>${esc(l)}</option>`).join("");
   }
   fillRange("ymin", "ymax", "yds"); fillRange("vmin", "vmax", "v");
-  const typeSet = [...new Set(P.routes.flatMap((r) => r.types || []))].sort();
+  const typeSet = [...new Set(P.routes.flatMap((r) => r.types || []))].filter((t) => !/^Grade /.test(t)).sort();
   const typeOn = new Set(typeSet);
-  $("types").innerHTML = typeSet.map((t) => `<button type="button" class="chip on" data-t="${esc(t)}"><i class="dot" style="background:${COLORS[t] || COLORS.Other}"></i>${esc(t)}</button>`).join("");
+  $("types").innerHTML = typeSet.map((t) => `<button type="button" class="chip on" data-t="${esc(t)}"><i class="dot" style="background:${COLORS[t] || COLORS.Other};${STROKES ? "box-shadow:0 0 0 1.5px " + (STROKES[t] || STROKES.Other) : ""}"></i>${esc(t)}</button>`).join("");
   $("types").onclick = (e) => {
     const b = e.target.closest(".chip"); if (!b) return;
     b.classList.toggle("on"); b.classList.contains("on") ? typeOn.add(b.dataset.t) : typeOn.delete(b.dataset.t); refresh(false);
@@ -228,7 +252,8 @@ function start(P, BASE, packNames, currentPack, packMeta) {
 
   const GOLD = "#f5b301";
   const bndLayer = L.layerGroup().addTo(map), bndLabels = L.layerGroup().addTo(map), trailLayer = L.layerGroup().addTo(map), routeLayer = L.layerGroup().addTo(map), labelLayer = L.layerGroup().addTo(map), meLayer = L.layerGroup().addTo(map);
-  let m3 = null, selected = null, view = "map", lastVisible = [], lastPos = new Map();
+  let m3 = null, selected = null, view = "map", lastVisible = [], lastPos = new Map(), clusterList = [];
+  const SPREAD_ZOOM = 19; // closer than this, routes that share a spot are shown as one numbered circle
 
   // Level of detail: groups of walls -> walls -> individual climbs, chosen from the zoom.
   // two-finger twist rotates the flat map; the compass shows when it is turned and snaps back to north
@@ -331,6 +356,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   }
 
   function layoutStacks(visible) {
+    const spacing = (map.getZoom() >= 18 ? 8 : map.getZoom() >= 16 ? 6.5 : 5) * 2 + 3; // neighbours at least a dot-width apart
     const groups = new Map();
     visible.forEach((r) => { const k = r.lat + "," + r.lon; (groups.get(k) || groups.set(k, []).get(k)).push(r); });
     const pos = new Map();
@@ -338,7 +364,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
       const c = map.latLngToLayerPoint([g[0].lat, g[0].lon]);
       g.forEach((r, i) => {
         if (g.length === 1) return pos.set(r.id, map.layerPointToLatLng(c));
-        const ang = i * 2.4, rad = 6 + 3.6 * Math.sqrt(i + 1);
+        const ang = i * 2.4, rad = spacing * Math.sqrt(i + 0.6);
         pos.set(r.id, map.layerPointToLatLng(L.point(c.x + rad * Math.cos(ang), c.y + rad * Math.sin(ang))));
       });
     });
@@ -357,11 +383,19 @@ function start(P, BASE, packNames, currentPack, packMeta) {
         .on("click", () => map.fitBounds(L.latLngBounds(g.walls.map((w) => wallPos[w.id])).pad(0.5), { maxZoom: 18 })).addTo(routeLayer));
       return;
     }
-    lastPos = layoutStacks(lastVisible);
-    const z = map.getZoom(), radius = z >= 18 ? 8 : z >= 16 ? 6.5 : 5;
-    lastVisible.forEach((r) => {
+    const z = map.getZoom(), radius = z >= 18 ? 8 : z >= 16 ? 6.5 : 5, spread = z >= SPREAD_ZOOM;
+    const byPos = new Map(); lastVisible.forEach((r) => { const k = r.lat + "," + r.lon; (byPos.get(k) || byPos.set(k, []).get(k)).push(r); });
+    const dots = [], clusters = [];
+    byPos.forEach((g) => { if (g.length === 1 || spread || g.some((r) => r.id === selected)) dots.push(...g); else clusters.push(g); });
+    lastPos = layoutStacks(dots); clusterList = clusters;
+    clusters.forEach((g) => {
+      const n = g.length, sz = n < 10 ? 28 : n < 100 ? 34 : 40, hot = g.some((r) => starred.has("r:" + r.id)), pos = [g[0].lat, g[0].lon];
+      L.marker(pos, { icon: L.divIcon({ className: "", html: `<div class="clu${hot ? " hot" : ""}" style="width:${sz}px;height:${sz}px">${n}</div>`, iconSize: [0, 0] }), keyboard: false, bubblingMouseEvents: false })
+        .on("click", () => map.setView(pos, Math.min(map.getMaxZoom(), SPREAD_ZOOM), { animate: true })).addTo(routeLayer);
+    });
+    dots.forEach((r) => {
       const sel = r.id === selected, hot = starred.has("r:" + r.id);
-      L.circleMarker(lastPos.get(r.id), { radius: sel ? radius + 3 : hot ? radius + 2 : radius, color: sel ? "#111" : hot ? GOLD : "#fff", weight: sel ? 3 : hot ? 4 : 1.5, fillColor: color(r), fillOpacity: 1, bubblingMouseEvents: false })
+      L.circleMarker(lastPos.get(r.id), { radius: sel ? radius + 3 : hot ? radius + 2 : radius, color: sel ? "#111" : hot ? GOLD : ringOf(r), weight: sel ? 3 : hot ? 4 : 1.5, fillColor: color(r), fillOpacity: 1, bubblingMouseEvents: false })
         .on("click", () => openRoute(r.id)).addTo(routeLayer);
     });
   }
@@ -404,12 +438,15 @@ function start(P, BASE, packNames, currentPack, packMeta) {
       return;
     }
     {
-      lastVisible.slice().sort((a, b) => (b.votes || 0) - (a.votes || 0)).forEach((r) => {
+      clusterList.forEach((g) => { const a = areaById[g[0].area]; if (a) wallLabel(a, "pin-lbl"); }); // wall names above the numbered circles
+      lastVisible.filter((r) => lastPos.has(r.id)).sort((a, b) => (b.votes || 0) - (a.votes || 0)).forEach((r) => {
         const p = map.latLngToContainerPoint(lastPos.get(r.id)), text = r.n + (r.g ? "  " + r.g : ""), w = text.length * 6.3 + 16;
         if (free(p.x + w / 2 + 10, p.y + 12, w)) L.marker(lastPos.get(r.id), { icon: L.divIcon({ className: "", html: `<div class="lbl route${starred.has("r:" + r.id) ? " hot" : ""}">${starred.has("r:" + r.id) ? "\u2605 " : ""}${esc(text)}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(labelLayer);
       });
     }
   }
+  function keyHtml() { return ["Sport", "Trad", "TR", "Boulder", "Aid"].filter((t) => typeSet.includes(t)).map((t) => `<div><i style="background:${COLORS[t]};${STROKES ? "box-shadow:0 0 0 1.5px " + STROKES[t] : ""}"></i>${t === "TR" ? "Top rope" : t}</div>`).join(""); }
+  $("keyBtn").onclick = () => { const b = $("keyBox"); b.innerHTML = keyHtml(); b.hidden = !b.hidden; $("keyBtn").textContent = b.hidden ? "Key" : "Close"; };
   const redraw = () => { if (m3) return render3D(); drawRoutes(); drawLabels(); };
   map.on("zoomend", redraw); map.on("moveend", drawLabels); map.on("moveend", scheduleTrails); map.on("moveend", updateChip); updateChip();
 
@@ -431,7 +468,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
       ...(has("topo") ? [{ id: "topo", type: "raster", source: "topo", layout: { visibility: "visible" } }] : []),
       ...(has("imagery") ? [{ id: "imagery", type: "raster", source: "imagery", layout: { visibility: "none" } }] : []),
       ...(has("naip") ? [{ id: "naip", type: "raster", source: "naip", layout: { visibility: "none" } }] : []),
-      { id: "dots", type: "circle", source: "pts", paint: { "circle-radius": ["get", "r"], "circle-color": ["get", "c"], "circle-stroke-color": ["case", ["==", ["get", "s"], 1], "#f5b301", "#fff"], "circle-stroke-width": ["case", ["==", ["get", "s"], 1], 3.5, 1.5], "circle-pitch-alignment": "viewport" } },
+      { id: "dots", type: "circle", source: "pts", paint: { "circle-radius": ["get", "r"], "circle-color": ["get", "c"], "circle-stroke-color": ["case", ["==", ["get", "s"], 1], "#f5b301", ["get", "k"]], "circle-stroke-width": ["case", ["==", ["get", "s"], 1], 3.5, 1.5], "circle-pitch-alignment": "viewport" } },
     ] };
   }
   function m3Basemap() {
@@ -461,7 +498,28 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     };
     const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#1f5c43";
     if (lv === "routes") {
-      lastVisible.forEach((r) => feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [r.lon, r.lat] }, properties: { id: r.id, r: r.id === selected ? 9 : starred.has("r:" + r.id) ? 8 : 6, c: color(r), s: starred.has("r:" + r.id) ? 1 : 0 } }));
+      // routes that share one spot: a numbered circle when zoomed out, spread into separate dots when close (same rule as the flat map)
+      const spread = m3.getZoom() + 1 >= SPREAD_ZOOM, bnd = m3.getBounds(), pad = 0.01;
+      const byPos = new Map(); lastVisible.forEach((r) => { const k = r.lat + "," + r.lon; (byPos.get(k) || byPos.set(k, []).get(k)).push(r); });
+      const clusters = [], spacing = 17;
+      const fe = (r, lon, lat) => feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [lon, lat] }, properties: { id: r.id, r: r.id === selected ? 9 : starred.has("r:" + r.id) ? 8 : 6, c: color(r), k: ringOf(r), s: starred.has("r:" + r.id) ? 1 : 0 } });
+      byPos.forEach((g) => {
+        const lat = g[0].lat, lon = g[0].lon;
+        if (g.length > 1 && !spread && !g.some((r) => r.id === selected)) { if (lon > bnd.getWest() - pad && lon < bnd.getEast() + pad && lat > bnd.getSouth() - pad && lat < bnd.getNorth() + pad) clusters.push(g); return; }
+        if (g.length === 1) return fe(g[0], lon, lat);
+        const c0 = m3.project([lon, lat]);
+        g.forEach((r, i) => { const ang = i * 2.4, rad = spacing * Math.sqrt(i + 0.6), p = m3.unproject([c0.x + rad * Math.cos(ang), c0.y + rad * Math.sin(ang)]); fe(r, p.lng, p.lat); });
+      });
+      clusters.sort((p, q) => q.length - p.length).slice(0, 160).forEach((g) => {
+        const n = g.length, sz = n < 10 ? 28 : n < 100 ? 34 : 40, el = document.createElement("div"), pos = [g[0].lat, g[0].lon];
+        el.className = "clu" + (g.some((r) => starred.has("r:" + r.id)) ? " hot" : ""); el.style.width = el.style.height = sz + "px"; el.textContent = n;
+        el.onclick = (e) => { e.stopPropagation(); m3.easeTo({ center: [pos[1], pos[0]], zoom: Math.max(m3.getZoom(), SPREAD_ZOOM - 1), duration: 700 }); };
+        m3Markers.push(new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([pos[1], pos[0]]).addTo(m3));
+      });
+      placeLabels(clusters.map((g) => ({ g, hot: false, n: g.length })), (x) => [x.g[0].lat, x.g[0].lon], (x) => short((areaById[x.g[0].area] || {}).n || ""), 16, (x, pos, text) => {
+        const el = document.createElement("div"); el.className = "m3-pin"; el.textContent = text; el.onclick = (e) => { e.stopPropagation(); openArea(x.g[0].area); };
+        m3Markers.push(new maplibregl.Marker({ element: el, anchor: "top", offset: [0, 20] }).setLngLat([pos[1], pos[0]]).addTo(m3));
+      }, null);
     } else if (lv === "walls") {
       // few labels: only walls in view, busiest/starred first, and none that would overlap a label already placed; the rest are small dots
       const cand = P.areas.filter((a) => isWall(a) && wallPos[a.id]).map((a) => ({ a, hot: hotArea(a.id), n: wallCount()[a.id] || 0 }));
@@ -520,77 +578,140 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   $("basemap").addEventListener("change", m3Basemap);
 
   // ---------- generic pieces
-  const routeRow = (r, num, where, dim) => `<div class="row${dim ? " dim" : ""}${starred.has("r:" + r.id) ? " starred" : ""}${tickState(r.id) === "sent" ? " done" : ""}" data-route="${r.id}">${num != null ? `<span class="num">${num}</span>` : ""}<span class="grade">${esc(r.g || "?")}</span><div class="meta"><div class="name">${esc(r.n)}</div><div class="sub">${where ? esc(where) : esc((r.types || []).join(" · ")) + (r.stars ? " · " + r.stars + "★" : "") + (r.votes ? " (" + r.votes + ")" : "")}</div></div><i class="dot" style="background:${color(r)}"></i>${tickBtn(r.id)}${starBtn("r:" + r.id)}</div>`;
+  const routeRow = (r, num, where, dim) => `<div class="row${dim ? " dim" : ""}${starred.has("r:" + r.id) ? " starred" : ""}${tickState(r.id) === "sent" ? " done" : ""}" data-route="${r.id}"><span class="grade">${esc(r.g || "?")}</span><div class="meta"><div class="name">${esc(r.n)}</div><div class="sub">${where ? esc(where) : [(r.types || []).length > 1 ? esc(r.types.join(" · ")) : "", r.stars ? st1(r.stars) + "★" + (r.votes ? " (" + r.votes + ")" : "") : ""].filter(Boolean).join(" · ") || "&nbsp;"}</div></div>${typeTag(r)}${tickBtn(r.id)}${starBtn("r:" + r.id)}</div>`;
   const gallery = (items) => items.length ? `<div class="gallery">${ranked(items).map((p) => { const o = photoOwner(p); return `<figure data-photo="${p.id}"><img loading="lazy" src="${photoSrc(p)}"><figcaption>${esc(o ? o.n : "")}</figcaption></figure>`; }).join("")}</div>` : `<div class="empty">Nothing here.</div>`;
   function wire(el) {
-    el.querySelectorAll("[data-route]").forEach((n) => (n.onclick = () => openRoute(n.dataset.route)));
+    el.querySelectorAll("[data-route]").forEach((n) => { // tap opens the route; press and hold offers actions
+      let t = null, fired = false; const id = n.dataset.route;
+      n.addEventListener("touchstart", () => { fired = false; t = setTimeout(() => { fired = true; routeMenu(id); }, 450); }, { passive: true });
+      ["touchend", "touchmove", "touchcancel"].forEach((ev) => n.addEventListener(ev, () => clearTimeout(t), { passive: true }));
+      n.addEventListener("contextmenu", (e) => e.preventDefault());
+      n.onclick = () => { if (fired) { fired = false; return; } openRoute(id); };
+    });
     el.querySelectorAll("[data-photo]").forEach((n) => (n.onclick = () => showPhoto(P.photos.find((p) => p.id === n.dataset.photo))));
     el.querySelectorAll("[data-area]").forEach((n) => (n.onclick = () => openArea(n.dataset.area)));
     el.querySelectorAll("[data-star]").forEach((n) => (n.onclick = (e) => { e.stopPropagation(); toggleStar(n.dataset.star); }));
     el.querySelectorAll("[data-tick]").forEach((n) => (n.onclick = (e) => { e.stopPropagation(); openLog(n.dataset.tick); }));
-    el.querySelectorAll("[data-sel]").forEach((n) => { // tap = open (or toggle while selecting); press and hold = start selecting
-      let t = null, fired = false; const id = n.dataset.sel, kind = n.dataset.kind;
+    el.querySelectorAll("[data-sel]").forEach((n) => { // tap = open or drill in (tick while selecting); press and hold = start selecting
+      let t = null, fired = false; const id = n.dataset.sel;
       n.addEventListener("touchstart", () => { fired = false; if (view !== "browse") return; t = setTimeout(() => { fired = true; if (!selecting) startSelect(id); }, 450); }, { passive: true });
       ["touchend", "touchmove", "touchcancel"].forEach((ev) => n.addEventListener(ev, () => clearTimeout(t), { passive: true }));
       n.addEventListener("contextmenu", (e) => e.preventDefault());
-      n.onclick = () => { if (fired) { fired = false; return; } if (selecting && view === "browse") toggleSel(id); else if (kind === "area") scopeTo([id]); else openArea(id); };
+      n.onclick = (e) => { if (fired) { fired = false; return; } if (e.target.closest("[data-pick]")) return toggleSel(id); nodeTap(id); };
     });
   }
   const wallRow = (a, sub) => {
     const rs = routesIn(a.id), tp = photosIn(a.id).filter((p) => p.kind === "topo").length;
-    const on = selecting && view === "browse", pick = on && (scope.includes(a.id) || inherited(a.id));
-    return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}${pick ? " picked" : ""}" data-area="${a.id}" data-sel="${a.id}" data-kind="wall">${on ? `<span class="check${inherited(a.id) ? " inh" : ""}">${pick ? "\u2713" : ""}</span>` : ""}<div class="meta"><div class="name">${esc(short(a.n))}</div><div class="sub">${sub != null ? esc(sub) : esc(areaPath(a.parent))}</div></div><div class="badge">${rs.length} route${rs.length === 1 ? "" : "s"}${tp ? "<br>" + tp + " topo" + (tp === 1 ? "" : "s") : ""}</div>${starBtn("a:" + a.id)}</div>`;
+    return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}" data-area="${a.id}"><div class="meta"><div class="name">${esc(short(a.n))}</div><div class="sub">${sub != null ? esc(sub) : esc(areaPath(a.parent))}</div></div><div class="badge">${rs.length} route${rs.length === 1 ? "" : "s"}${tp ? "<br>" + tp + " topo" + (tp === 1 ? "" : "s") : ""}</div>${starBtn("a:" + a.id)}</div>`;
   };
   const areaName = (a) => String(a.n).replace(/ Climbing$/, "");
   const areaRow = (a) => {
     const ws = wallsOfArea[a.id] || wallsAll.filter((w) => inArea(w.id, a.id)), rn = ws.reduce((s, w) => s + routesByArea[w.id].length, 0), sub = pathOf(a.id).slice(1, AREA_DEPTH).map(areaName).join(" \u203a ");
-    const on = selecting && view === "browse", pick = on && (scope.includes(a.id) || inherited(a.id));
-    return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}${pick ? " picked" : ""}" data-sel="${a.id}" data-kind="area">${on ? `<span class="check${inherited(a.id) ? " inh" : ""}">${pick ? "\u2713" : ""}</span>` : ""}<div class="meta"><div class="name">${esc(areaName(a))}</div><div class="sub">${esc(sub) || "&nbsp;"}</div></div><div class="badge">${ws.length} wall${ws.length === 1 ? "" : "s"}<br>${rn} route${rn === 1 ? "" : "s"}</div>${starBtn("a:" + a.id)}</div>`;
+    return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}" data-sel="${a.id}"><div class="meta"><div class="name">${esc(areaName(a))}</div><div class="sub">${esc(sub) || "&nbsp;"}</div></div><div class="badge">${ws.length} wall${ws.length === 1 ? "" : "s"}<br>${rn} route${rn === 1 ? "" : "s"}</div>${starBtn("a:" + a.id)}</div>`;
   };
 
-  // ---------- Browse: one page with Areas | Walls | Routes | Topos | Photos, limited to the chosen areas
-  let bTab = "all", selecting = false, limits = {}, scopeOpen = false, othersOpen = false; const collapsed = new Set();
-  const BTABS = [["all", "All"], ["packs", "Packs"], ["areas", "Areas"], ["walls", "Walls"], ["routes", "Routes"]];
-  const PAGE = { routes: 300, topo: 90, photo: 90, walls: 400, areas: 400 };
+
+  // ---------- Browse: a drill-down. Pack > area > sub-area > ... (as many levels as the pack has) > wall > route.
+  let split = false, packOpen = true, focusId = null, focusLayer = null;
+  let bTab = "browse", selecting = false, limits = {}; const expanded = new Set(), collapsed = new Set(), sel = new Set(), openLists = new Set();
+  const BTABS = [["browse", "Browse"], ["routes", "Routes"], ["saved", "Saved"], ["starred", "Starred"]];
+  const PAGE = { routes: 300 };
+  const searching = () => !!$("q").value.trim();
   const moreBtn = (k, total, shown) => total > shown ? `<button type="button" class="more" data-more="${k}">Show more (${(total - shown).toLocaleString()} left)</button>` : "";
   function scopedPhotos(f) {
     const seen = new Set();
     return (scope.length ? scope : [f.area]).flatMap(photosIn).filter((p) => !seen.has(p.id) && seen.add(p.id));
   }
-  const inherited = (id) => scope.some((s) => s !== id && inArea(id, s));
-  const syncScopeLayer = () => (scope.length ? pushLayer("scope", scopeBack) : dropLayer("scope"));
-  function scopeBack() { scope = []; selecting = false; dropLayer("multi"); bTab = "areas"; limits = {}; renderBrowse(); $("list").scrollTop = 0; }
-  function scopeTo(ids) {
-    selecting = false; dropLayer("multi"); scope = ids; bTab = "walls"; limits = {};
-    if (view !== "browse") setView("browse"); else renderBrowse();
-    syncScopeLayer(); $("list").scrollTop = 0;
+  const isContainer = (id) => (childrenOf[id] || []).some((k) => hasRoutes(k.id));
+  const statMemo = {};
+  const stat = (id) => (statMemo[id] ||= { kids: (childrenOf[id] || []).filter((k) => hasRoutes(k.id)).length, routes: routesIn(id).length });
+  const syncSel = () => { if (selecting) pushLayer("multi", () => { selecting = false; sel.clear(); renderBrowse(); }); else dropLayer("multi"); };
+  function scopeTo(ids) { // reveal an area in the tree (from search or a saved list): open every level above it and scroll to it
+    $("q").value = ""; bTab = "browse"; limits = {};
+    ids.forEach((id) => pathOf(id).slice(1, -1).forEach((a) => expanded.add(a.id)));
+    if (ids.length === 1 && isContainer(ids[0])) expanded.add(ids[0]);
+    const go = () => { renderBrowse(); const r = $("list").querySelector(`[data-sel="${ids[0]}"]`); if (r) { r.scrollIntoView({ block: "center" }); r.classList.add("flash"); } };
+    if (view !== "browse") { setView("browse"); go(); } else go();
   }
-  function startSelect(id) { selecting = true; if (id && !scope.includes(id) && !inherited(id)) scope = [...scope, id]; pushLayer("multi", () => { selecting = false; renderBrowse(); }); syncScopeLayer(); renderBrowse(); }
-  function toggleSel(id) { if (inherited(id)) return; scope = scope.includes(id) ? scope.filter((x) => x !== id) : [...scope, id]; syncScopeLayer(); renderBrowse(); }
-  // savedSel selections: named sets of areas/walls, per pack, kept on this phone
-  const savedKey = "sel:" + (currentPack || P.root.name);
-  let savedSel = []; try { savedSel = JSON.parse(localStorage.getItem(savedKey) || "[]").filter((s) => s && Array.isArray(s.ids)); } catch (e) { /* none */ }
-  const persistSaved = () => localStorage.setItem(savedKey, JSON.stringify(savedSel));
+  function focusOn(id) { // split view: show this area on the map
+    focusId = id;
+    const rs = routesIn(id).filter((r) => r.lat != null);
+    if (focusLayer) { focusLayer.remove(); focusLayer = null; }
+    const pts = rs.length ? rs.map((r) => [r.lat, r.lon]) : (wallPos[id] ? [wallPos[id]] : []);
+    if (!pts.length) return;
+    let b = L.latLngBounds(pts); if (pts.length === 1) b = b.pad(0.0005); else b = b.pad(0.15);
+    if (m3) { const sw = b.getSouthWest(), ne = b.getNorthEast(); m3.fitBounds([[sw.lng, sw.lat], [ne.lng, ne.lat]], { padding: 40, maxZoom: 17 }); return; }
+    focusLayer = L.rectangle(b, { color: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#2f5d46", weight: 2.5, fill: false, dashArray: "7 5", interactive: false }).addTo(map);
+    map.fitBounds(b.pad(0.1), { maxZoom: 18, animate: true });
+  }
+  function setSplit(on) {
+    if (on === split) return;
+    if (on && view !== "browse") setView("browse");
+    split = on; if (on) loadSplit(); document.body.classList.toggle("split", on); document.body.classList.toggle("list-view", !on && view !== "map");
+    $("splitBtn").classList.toggle("on", on); $("splitBtn").setAttribute("aria-pressed", String(on)); $("splitBtn").setAttribute("aria-label", on ? "Hide the map" : "Show map above the list");
+    if (!on && focusLayer) { focusLayer.remove(); focusLayer = null; }
+    setTimeout(() => { map.invalidateSize(); if (m3) m3.resize(); }, 60);
+    refresh(false);
+  }
+  function nodeTap(id) {
+    if (split && !searching()) { if (!isContainer(id) && focusId === id) return openArea(id); focusOn(id); if (!isContainer(id)) return; }
+    if (isContainer(id)) { if (searching()) return scopeTo([id]); expanded.has(id) ? expanded.delete(id) : expanded.add(id); const top = $("list").scrollTop; renderBrowse(); $("list").scrollTop = top; return; }
+    openArea(id);
+  }
+  function startSelect(id) { if (!selecting) { selecting = true; sel.clear(); syncSel(); } if (id) sel.add(id); renderBrowse(); }
+  function toggleSel(id) { sel.has(id) ? sel.delete(id) : sel.add(id); const top = $("list").scrollTop; renderBrowse(); $("list").scrollTop = top; }
+  // ---------- Saved lists: named sets of areas/walls ("Saturday", "Sunday"). Several can exist; one can be used as a filter.
+  const listKey = "lists:" + (currentPack || P.root.name);
+  let lists = []; try { lists = JSON.parse(localStorage.getItem(listKey) || "[]"); } catch (e) { /* none */ }
+  if (!lists.length) { try { lists = JSON.parse(localStorage.getItem("sel:" + (currentPack || P.root.name)) || "[]").map((s, i) => ({ id: "l" + i, name: s.name, ids: s.ids || [] })).filter((l) => l.name && l.ids.length); } catch (e) { /* none */ } }
+  let activeList = localStorage.getItem(listKey + ":active") || "";
+  const persistLists = () => { localStorage.setItem(listKey, JSON.stringify(lists)); localStorage.setItem(listKey + ":active", activeList); };
+  const listById = (id) => lists.find((l) => l.id === id);
+  const setActive = (id) => { activeList = id && listById(id) ? id : ""; const ids = activeList ? listById(activeList).ids : []; scope = ids.filter((x) => areaById[x]); routeScope = new Set(ids.filter((x) => x.startsWith("r:") && routeById[x.slice(2)]).map((x) => x.slice(2))); routeAreas = [...routeScope].map((id) => routeById[id].area); persistLists(); if (split) refresh(false); };
+  setActive(activeList);
   const selName = (id) => areaName(areaById[id] || { n: id });
+  const flash = (msg) => { const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 1800); };
   function scopeBarHtml() {
-    const chip = (id) => `<span class="scopechip">${esc(selName(id))}<button type="button" data-unscope="${id}" aria-label="Remove">\u00d7</button></span>`;
-    const many = scope.length > 3;
-    let h = many ? `<button type="button" class="scopechip sumchip" data-scopeopen>${scope.length} selected ${scopeOpen ? "\u25b4" : "\u25be"}</button>` : "";
-    if (!many || scopeOpen) h += scope.map(chip).join("");
-    if (scope.length) h += `<button type="button" class="scopetool" data-savesel>Save</button><button type="button" class="scopetool" data-unscope="*">Clear</button>`;
-    if (savedSel.length) h += `<button type="button" class="scopetool" data-savedmenu>Saved \u25be</button>`;
+    let h = "";
+    if (activeList) h += `<span class="scopechip">Only: ${esc((listById(activeList) || {}).name || "")}<button type="button" data-unscope aria-label="Show everything">\u00d7</button></span>`;
+    if (expanded.size && bTab === "browse") h += `<button type="button" class="scopetool" data-collapseall>Collapse all</button>`;
     return h;
   }
-  function openSaved() {
-    const menu = $("savedMenu"), close = () => { menu.hidden = true; dropLayer("savedSel"); };
-    const def = scope.slice(0, 2).map(selName).join(" + ") + (scope.length > 2 ? ` + ${scope.length - 2} more` : "");
-    menu.innerHTML = (scope.length ? `<div class="sv-new"><input id="svName" type="text" maxlength="60" placeholder="Name this selection" value="${esc(def)}"><button type="button" id="svSave" class="primary">Save</button></div>` : "") +
-      (savedSel.length ? `<div class="pm-h">Saved selections</div>` + savedSel.map((s, i) => `<div class="sv-row"><button type="button" class="sv-go" data-svgo="${i}">${esc(s.name)}<small>${s.ids.length} selected</small></button><button type="button" class="sv-del" data-svdel="${i}" aria-label="Delete">\u00d7</button></div>`).join("") : (scope.length ? "" : `<div class="empty">Nothing savedSel yet.</div>`));
+  function routeMenu(id) { // press and hold on a route row
+    const r = routeById[id]; if (!r) return;
+    const menu = $("savedMenu"), close = () => { menu.hidden = true; dropLayer("savedSel"); }, on = starred.has("r:" + id);
+    menu.innerHTML = `<div class="pm-h">${esc(r.n)} \u00b7 ${esc(r.g || "")}</div><div class="sv-row"><button type="button" class="sv-go" data-ra="list">Add to a saved list\u2026</button></div><div class="sv-row"><button type="button" class="sv-go" data-ra="star">${on ? "Remove star" : "Star"}</button></div><div class="sv-row"><button type="button" class="sv-go" data-ra="open">Open</button></div>`;
     menu.hidden = false; pushLayer("savedSel", close);
-    const save = menu.querySelector("#svSave");
-    if (save) save.onclick = () => { const nm = $("svName").value.trim() || def; savedSel = [...savedSel.filter((s) => s.name !== nm), { name: nm, ids: [...scope] }]; persistSaved(); close(); renderBrowse(); };
-    menu.querySelectorAll("[data-svgo]").forEach((b) => (b.onclick = () => { const s = savedSel[+b.dataset.svgo]; close(); scopeTo(s.ids.filter((id) => areaById[id])); }));
-    menu.querySelectorAll("[data-svdel]").forEach((b) => (b.onclick = () => { savedSel.splice(+b.dataset.svdel, 1); persistSaved(); close(); renderBrowse(); if (savedSel.length) openSaved(); }));
+    menu.onclick = (e) => { const b = e.target.closest("[data-ra]"); if (!b) return; const a = b.dataset.ra; close(); if (a === "list") setTimeout(() => saveSheet(["r:" + id]), 0); else if (a === "star") toggleStar("r:" + id); else openRoute(id); };
+  }
+  function saveSheet(only) { // choose which list to add the ticked places (or one route) to
+    const menu = $("savedMenu"), close = () => { menu.hidden = true; dropLayer("savedSel"); };
+    const items = only || [...sel], n = items.length, finish = (l) => { l.ids = [...new Set([...l.ids, ...items])]; persistLists(); if (l.id === activeList) setActive(l.id); if (!only) { selecting = false; sel.clear(); syncSel(); } close(); flash(`Added ${n} to \u201c${l.name}\u201d`); renderBrowse(); };
+    menu.innerHTML = `<div class="pm-h">Add ${n} to</div>` + lists.map((l) => `<div class="sv-row"><button type="button" class="sv-go" data-addto="${l.id}">${esc(l.name)}<small>${l.ids.length} saved</small></button></div>`).join("") +
+      `<div class="sv-new"><input id="svName" type="text" maxlength="60" placeholder="New list, e.g. Saturday"><button type="button" id="svSave" class="primary">Create</button></div>`;
+    menu.hidden = false; pushLayer("savedSel", close);
+    menu.querySelectorAll("[data-addto]").forEach((b) => (b.onclick = () => finish(listById(b.dataset.addto))));
+    $("svSave").onclick = () => { const nm = $("svName").value.trim(); if (!nm) { $("svName").focus(); return; } let l = lists.find((x) => x.name.toLowerCase() === nm.toLowerCase()); if (!l) { l = { id: "l" + Date.now().toString(36), name: nm, ids: [] }; lists.push(l); } finish(l); };
+  }
+  function savedHtml() {
+    if (!lists.length) return `<div class="empty">No saved lists yet.<br>Press and hold an area or wall in Browse, tick a few more, then tap Save to\u2026 to start one, for example one list per day.</div>`;
+    return lists.map((l) => {
+      const open = openLists.has(l.id), on = l.id === activeList, items = l.ids.filter((x) => areaById[x] || (x.startsWith("r:") && routeById[x.slice(2)]));
+      let h = `<div class="slist${on ? " active" : ""}"><div class="shead" data-lopen="${l.id}"><span class="tw">${CHEV(open)}</span><div class="meta"><div class="name">${esc(l.name)}</div><div class="sub">${items.length} item${items.length === 1 ? "" : "s"}</div></div><button type="button" class="pillbtn${on ? " on" : ""}" data-luse="${l.id}">${on ? "Filtering" : "Use as filter"}</button></div>`;
+      if (open) h += items.map((id) => { if (id.startsWith("r:")) { const r = routeById[id.slice(2)]; return `<div class="row node d0" data-route="${r.id}"><span class="grade">${esc(r.g || "?")}</span><div class="meta"><div class="name">${esc(r.n)}</div><div class="sub">${esc(areaPath(r.area))}</div></div>${typeTag(r)}<button type="button" class="x" data-lrm="${l.id}:${id}" aria-label="Remove">\u00d7</button></div>`; } const a = areaById[id], cont = isContainer(id); return `<div class="row node d0" data-lgo="${id}"><span class="tw">${cont ? CHEV(false) : ""}</span><div class="meta"><div class="name">${esc(areaName(a))}</div><div class="sub">${esc(areaPath(a.parent))}</div></div><div class="badge">${cont ? `${stat(id).kids} areas \u00b7 ` : ""}${stat(id).routes.toLocaleString()} routes</div><button type="button" class="x" data-lrm="${l.id}:${id}" aria-label="Remove">\u00d7</button></div>`; }).join("") + `<div class="lfoot"><button type="button" class="scopetool" data-lren="${l.id}">Rename</button><button type="button" class="scopetool" data-ldel="${l.id}">Delete list</button></div>`;
+      return h + `</div>`;
+    }).join("");
+  }
+  function savedClick(e) {
+    const t = e.target, q = (s) => t.closest(s);
+    let b;
+    if ((b = q("[data-luse]"))) { setActive(activeList === b.dataset.luse ? "" : b.dataset.luse); scope.forEach((id) => pathOf(id).slice(1, -1).forEach((x) => expanded.add(x.id))); renderBrowse(); return true; }
+    if ((b = q("[data-lrm]"))) { const k = b.dataset.lrm.indexOf(":"), lid = b.dataset.lrm.slice(0, k), id = b.dataset.lrm.slice(k + 1), l = listById(lid); l.ids = l.ids.filter((x) => x !== id); persistLists(); if (lid === activeList) setActive(lid); renderBrowse(); return true; }
+    if ((b = q("[data-lren]"))) { const l = listById(b.dataset.lren), nm = prompt("Rename list", l.name); if (nm && nm.trim()) { l.name = nm.trim(); persistLists(); renderBrowse(); } return true; }
+    if ((b = q("[data-ldel]"))) { const l = listById(b.dataset.ldel); if (confirm(`Delete \u201c${l.name}\u201d?`)) { lists = lists.filter((x) => x !== l); if (activeList === l.id) setActive(""); persistLists(); renderBrowse(); } return true; }
+    if ((b = q("[data-lgo]"))) { const id = b.dataset.lgo; if (isContainer(id)) scopeTo([id]); else openArea(id); return true; }
+    if ((b = q("[data-lopen]"))) { const id = b.dataset.lopen; openLists.has(id) ? openLists.delete(id) : openLists.add(id); renderBrowse(); return true; }
+    return false;
   }
   function renderStars(list) {
     const ks = [...starred], as = ks.filter((k) => k[0] === "a").map((k) => areaById[k.slice(2)]).filter(Boolean), rs = ks.filter((k) => k[0] === "r").map((k) => routeById[k.slice(2)]).filter(Boolean);
@@ -602,6 +723,25 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     list.innerHTML = html || `<div class="empty">Nothing starred yet.<br>Tap \u2606 on any area, wall or route to keep it here and highlight it on the map.</div>`;
     wire(list);
   }
+  const CHEV = (open) => `<svg class="chv${open ? " o" : ""}" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  function nodeRow(c, sub, depth) {
+    const cont = isContainer(c.id), st = stat(c.id), tick = sel.has(c.id), open = cont && expanded.has(c.id), d = depth || 0;
+    const badge = cont ? `${st.kids} area${st.kids === 1 ? "" : "s"} \u00b7 ${st.routes.toLocaleString()} route${st.routes === 1 ? "" : "s"}` : `${st.routes.toLocaleString()} route${st.routes === 1 ? "" : "s"}`;
+    return `<div class="row node d${Math.min(d, 6)}${open ? " open" : ""}${tick ? " picked" : ""}${starred.has("a:" + c.id) ? " starred" : ""}" data-sel="${c.id}" style="--d:${Math.min(d, 6)}"><span class="tw">${cont ? CHEV(open) : ""}</span><div class="meta"><div class="name">${esc(areaName(c))}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div><div class="badge">${badge}</div>${selecting ? `<span class="pick${tick ? " on" : ""}" data-pick="${c.id}" role="checkbox" aria-checked="${tick}">${tick ? "\u2713" : ""}</span>` : ""}</div>`;
+  }
+  function treeHtml(id, depth) { // one level of the tree; every open level is listed right under its parent
+    let h = "";
+    if (depth > 0) { const direct = (routesByArea[id] || []).length; if (direct) h += `<div class="row selfrow" data-area="${id}" style="--d:${Math.min(depth, 6)}"><span class="tw"></span><div class="meta"><div class="name">Routes on ${esc(areaName(areaById[id]))} itself</div></div><div class="badge">${direct} route${direct === 1 ? "" : "s"}</div></div>`; }
+    (childrenOf[id] || []).filter((k) => hasRoutes(k.id) && (!hasScope() || scope.some((s) => inArea(k.id, s) || inArea(s, k.id)) || routeAreas.some((a) => inArea(a, k.id)))).forEach((k) => { h += nodeRow(k, null, depth); if (expanded.has(k.id) && isContainer(k.id)) h += treeHtml(k.id, depth + 1); });
+    return h;
+  }
+  function browseHtml() { // packs are the top level of Browse; the open pack holds the area tree
+    const cur = currentPack || "";
+    return PM.map((pk) => {
+      if (pk.name !== cur) return `<div class="row node packhead other" data-packgo="${esc(pk.name)}"><span class="tw"></span><div class="meta"><div class="name">${esc(pk.label || pk.name)}</div></div><div class="badge">${(pk.routes || 0).toLocaleString()} routes \u00b7 tap to open</div></div>`;
+      return `<div class="row node packhead${packOpen ? " open" : ""}" data-packhead><span class="tw">${CHEV(packOpen)}</span><div class="meta"><div class="name">${esc(pk.label || P.root.name)}</div></div><div class="badge">${P.routes.length.toLocaleString()} routes</div></div>` + (packOpen ? (treeHtml(P.root.id, 1) || `<div class="empty">Nothing here.</div>`) : "");
+    }).join("") || treeHtml(P.root.id, 0);
+  }
   function renderBrowse() {
     const list = $("list"), starsView = view === "stars", logView = view === "log", setView_ = view === "settings";
     $("panel").classList.toggle("stars", starsView || logView || setView_);
@@ -610,52 +750,30 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     if (logView) return renderLog(list);
     if (starsView) return renderStars(list);
     const f = filters(), q = f.q, within = (a) => f.area === P.root.id || inArea(a.id, f.area);
-    const all = P.routes.filter((r) => passes(r, f) && inScope(r.area));
-    const wallMatch = (a) => (!q || short(a.n).toLowerCase().includes(q)) && within(a);
-    const walls = wallsAll.filter((a) => inScope(a.id) && wallMatch(a)), otherWalls = selecting && scope.length ? wallsAll.filter((a) => !inScope(a.id) && wallMatch(a)) : [];
-    const areas = areaIds.map((id) => areaById[id]).filter((a) => (!q || short(a.n).toLowerCase().includes(q)) && (within(a) || inArea(f.area, a.id)))
-      .sort((a, b) => pathOf(a.id).map((x) => x.n).join("/").localeCompare(pathOf(b.id).map((x) => x.n).join("/")));
-    const photos = scopedPhotos(f), topos = photos.filter((p) => p.kind === "topo"), plain = photos.filter((p) => p.kind !== "topo");
+    const all = P.routes.filter((r) => passes(r, f) && inScopeR(r));
+    const hit = (a) => (!q || short(a.n).toLowerCase().includes(q)) && within(a);
+    const hits = q ? P.areas.filter((a) => a.id !== P.root.id && hasRoutes(a.id) && hit(a) && inScope(a.id)) : [];
+    const conts = hits.filter((a) => isContainer(a.id)), walls = hits.filter(isWall);
     const packHits = PM.filter((pk) => !q || (pk.label || pk.name || "").toLowerCase().includes(q));
-    const counts = { all: null, packs: packHits.length, areas: areas.length, walls: walls.length, routes: all.length, topo: topos.length, photo: plain.length };
-    $("bTabs").innerHTML = BTABS.map(([k, l]) => `<button data-b="${k}" class="${k === bTab ? "on" : ""}" type="button">${l}${counts[k] == null ? "" : `<small>${counts[k].toLocaleString()}</small>`}</button>`).join("");
-    $("bScope").hidden = !scope.length && !savedSel.length;
+    const counts = { browse: null, routes: all.length, saved: lists.length || null, starred: starred.size || null };
+    $("bTabs").innerHTML = BTABS.map(([k, l]) => `<button data-b="${k}" class="${!q && k === bTab ? "on" : ""}" type="button">${l}${counts[k] == null ? "" : `<small>${counts[k].toLocaleString()}</small>`}</button>`).join("");
+    $("bScope").hidden = !activeList && !(expanded.size && bTab === "browse");
     $("bScope").innerHTML = scopeBarHtml();
-    if (selecting) { $("multiGo").textContent = `Done \u00b7 ${scope.length} selected`; $("multiCancel").textContent = "Clear"; }
+    if (selecting) { $("multiGo").textContent = `Save ${sel.size} to\u2026`; $("multiGo").disabled = !sel.size; $("multiCancel").textContent = "Cancel"; }
     const lim = (k) => limits[k] || PAGE[k];
-    const packStrip = "";
-    const packRow = (pk) => `<div class="row packrow" data-packgo="${esc(pk.name)}"><div class="meta"><div class="name">${esc(pk.label || pk.name)}</div><div class="sub">${(pk.routes || 0).toLocaleString()} routes${pk.name === currentPack ? " \u00b7 open now" : " \u00b7 tap to open"}</div></div></div>`;
-    const packNote = PM.length > 1 && bTab !== "packs" ? `<div class="note packnote">In pack: <b>${esc((PM.find((m) => m.name === (currentPack || "")) || {}).label || P.root.name)}</b></div>` : "";
-    if (bTab === "all") {
-      const N = 6, sec = (title, n, html, tab) => n ? `<div class="group">${title}<small> ${n.toLocaleString()}</small></div>${html}${n > N ? `<button type="button" class="seeall" data-tab="${tab}">Show all ${n.toLocaleString()} ${title.toLowerCase()} \u203a</button>` : ""}` : "";
+    const packRow = (pk) => `<div class="row packrow" data-packgo="${esc(pk.name)}"><div class="meta"><div class="name">${esc(pk.label || pk.name)}</div><div class="sub">${(pk.routes || 0).toLocaleString()} routes${pk.name === (currentPack || "") ? " \u00b7 open now" : " \u00b7 tap to open"}</div></div></div>`;
+    const packNote = false ? `<div class="note packnote">In pack: <b>${esc((PM.find((m) => m.name === (currentPack || "")) || {}).label || P.root.name)}</b></div>` : "";
+    if (q) { // searching: every level at once, grouped
+      const N = 6, sec = (title, key, n, rows, fn) => n ? `<div class="group">${title}<small> ${n.toLocaleString()}</small></div>${rows.slice(0, limits[key] || N).map(fn).join("")}${n > (limits[key] || N) ? `<button type="button" class="seeall" data-expand="${key}">Show all ${n.toLocaleString()} ${title.toLowerCase()} \u203a</button>` : ""}` : "";
       const byStars = [...all].sort((a, b) => (b.stars || 0) - (a.stars || 0) || (b.votes || 0) - (a.votes || 0));
-      const html = sec("Packs", packHits.length, packHits.slice(0, N).map(packRow).join(""), "packs") + sec("Areas", areas.length, areas.slice(0, N).map(areaRow).join(""), "areas") + sec("Walls", walls.length, walls.slice(0, N).map(wallRow).join(""), "walls") + sec("Routes", all.length, byStars.slice(0, N).map((r) => routeRow(r, null, areaPath(r.area))).join(""), "routes");
+      const html = sec("Packs", "packs", packHits.length, packHits, packRow) + sec("Areas", "areas", conts.length, conts, (a) => nodeRow(a, areaPath(a.parent))) + sec("Walls", "walls", walls.length, walls, (w) => wallRow(w)) + sec("Routes", "routes", all.length, byStars, (r) => routeRow(r, null, areaPath(r.area)));
       list.innerHTML = packNote + (html || `<div class="empty">Nothing matches.</div>`);
+    } else if (bTab === "saved") {
+      list.innerHTML = savedHtml();
+    } else if (bTab === "starred") {
+      renderStars(list); return;
     } else if (bTab === "packs") {
       list.innerHTML = packHits.map(packRow).join("") || `<div class="empty">No packs match.</div>`;
-    } else if (bTab === "areas") {
-      list.innerHTML = packNote + `<div class="note selnote"><span>${selecting ? "Tap areas to select them. Walls and Routes update as you go." : "Tap an area to see its walls."}</span><button type="button" class="linkbtn" data-selmode>${selecting ? "Done" : "Select"}</button></div>` + (areas.map(areaRow).join("") || `<div class="empty">No areas match.</div>`);
-    } else if (bTab === "walls") {
-      // one heading per area; any deeper sub-areas are shown on each wall's own line, not as extra headings
-      const hdr = (w) => short((areaById[areaOf[w.id]] || {}).n || "");
-      const below = (w) => { const p = pathOf(w.id), i = p.findIndex((x) => x.id === areaOf[w.id]); return p.slice(i + 1, p.length - 1).map((x) => short(x.n)).join(" \u203a "); };
-      const build = (ws, n, cap) => {
-        const rows = ws.map((w) => [hdr(w), w]).sort((a, b) => a[0].localeCompare(b[0]) || (a[1].ord ?? 0) - (b[1].ord ?? 0)), cnt = {};
-        rows.forEach(([h]) => (cnt[h] = (cnt[h] || 0) + 1));
-        let last = null, html = "", shown = 0;
-        for (const [h, w] of rows) {
-          if (shown >= cap) break;
-          if (h !== last) { if (h) html += `<div class="group collapsible" data-grp="${esc(h)}"><span class="chev">${collapsed.has(h) ? "\u25b8" : "\u25be"}</span>${esc(h)}<small> ${cnt[h]}</small></div>`; last = h; }
-          if (collapsed.has(h)) continue;
-          html += wallRow(w, below(w) || "\u00a0"); shown++;
-        }
-        return [html, rows.length];
-      };
-      const [mainHtml, total] = build(walls, scope.length, lim("walls"));
-      const open = othersOpen || !!q;
-      const othersHtml = otherWalls.length ? `<div class="group collapsible" data-others><span class="chev">${open ? "\u25be" : "\u25b8"}</span>Add more walls<small> ${otherWalls.length}</small></div>${open ? build(otherWalls, 0, lim("walls"))[0] : ""}` : "";
-      const note = `<div class="note selnote"><span>${selecting ? "Tap walls to add them to your selection." : "Tap a wall to open it."}</span><button type="button" class="linkbtn" data-selmode>${selecting ? "Done" : "Select"}</button></div>`;
-      list.innerHTML = packNote + note + (mainHtml || `<div class="empty">No walls match.</div>`) + moreBtn("walls", total, lim("walls")) + othersHtml;
     } else if (bTab === "routes") {
       const sort = localStorage.getItem("routeSort") || "grade", rows = [...all];
       if (sort === "az") rows.sort((a, b) => a.n.localeCompare(b.n));
@@ -666,40 +784,35 @@ function start(P, BASE, packNames, currentPack, packMeta) {
         (rows.length ? rows.slice(0, lim("routes")).map((r) => routeRow(r, null, areaPath(r.area))).join("") : `<div class="empty">No routes match these filters.</div>`) + moreBtn("routes", rows.length, lim("routes"));
       $("routeSort").onchange = (e) => { localStorage.setItem("routeSort", e.target.value); renderBrowse(); };
     } else {
-      const items = ranked(bTab === "topo" ? topos : plain);
-      list.innerHTML = gallery(items.slice(0, lim(bTab))) + moreBtn(bTab, items.length, lim(bTab));
+      const note = `<div class="note selnote"><span>${selecting ? "Tap the circles to pick, tap a row to open it, then Save to\u2026" : "Tap to open. Press and hold to pick several and save them."}</span></div>`;
+      list.innerHTML = packNote + note + browseHtml();
     }
     wire(list);
   }
-  $("list").addEventListener("click", (e) => {
-    const sa = e.target.closest("[data-tab]"); if (sa) { bTab = sa.dataset.tab; limits = {}; renderBrowse(); $("list").scrollTop = 0; return; }
-    const r = e.target.closest("[data-packgo]"); if (!r) return;
-    const pk = PM.find((x) => x.name === r.dataset.packgo); if (!pk) return;
-    if (pk.name === (currentPack || "")) { $("q").value = ""; bTab = "areas"; limits = {}; refresh(false); renderBrowse(); $("list").scrollTop = 0; }
-    else { localStorage.setItem("pack", pk.name); sessionStorage.setItem("goBrowse", "areas"); location.reload(); }
-  });
-  $("bTabs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; bTab = b.dataset.b; limits = {}; renderBrowse(); $("list").scrollTop = 0; };
+  $("bTabs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; if (searching()) { $("q").value = ""; refresh(false); } bTab = b.dataset.b; limits = {}; renderBrowse(); $("list").scrollTop = 0; };
   $("bScope").onclick = (e) => {
-    if (e.target.closest("[data-scopeopen]")) { scopeOpen = !scopeOpen; return renderBrowse(); }
-    if (e.target.closest("[data-savesel]") || e.target.closest("[data-savedmenu]")) return openSaved();
-    const b = e.target.closest("[data-unscope]"); if (!b) return;
-    scope = b.dataset.unscope === "*" ? [] : scope.filter((x) => x !== b.dataset.unscope);
-    syncScopeLayer(); renderBrowse();
+    if (e.target.closest("[data-collapseall]")) { expanded.clear(); return renderBrowse(); }
+    if (e.target.closest("[data-unscope]")) { setActive(""); renderBrowse(); }
   };
   $("list").addEventListener("click", (e) => {
     const top = $("list").scrollTop;
     const g = e.target.closest("[data-grp]"); if (g) { const k = g.dataset.grp; collapsed.has(k) ? collapsed.delete(k) : collapsed.add(k); renderBrowse(); $("list").scrollTop = top; return; }
-    if (e.target.closest("[data-others]")) { othersOpen = !othersOpen; renderBrowse(); $("list").scrollTop = top; return; }
-    if (e.target.closest("[data-selmode]")) { if (selecting) { selecting = false; dropLayer("multi"); renderBrowse(); } else startSelect(null); }
+    const m = e.target.closest("[data-more]"); if (m) { const k = m.dataset.more; limits[k] = (limits[k] || PAGE[k]) + PAGE[k]; renderBrowse(); $("list").scrollTop = top; return; }
+    const x = e.target.closest("[data-expand]"); if (x) { limits[x.dataset.expand] = 1e9; renderBrowse(); $("list").scrollTop = top; return; }
+    if (bTab === "saved" && !searching() && savedClick(e)) return;
+    if (e.target.closest("[data-packhead]") && !e.target.closest("[data-pick]")) { packOpen = !packOpen; renderBrowse(); $("list").scrollTop = top; return; }
   });
   $("list").addEventListener("click", (e) => {
-    const m = e.target.closest("[data-more]"); if (!m) return;
-    const k = m.dataset.more, top = $("list").scrollTop; limits[k] = (limits[k] || PAGE[k]) + PAGE[k]; renderBrowse(); $("list").scrollTop = top;
+    const sa = e.target.closest("[data-tab]"); if (sa) { bTab = sa.dataset.tab; limits = {}; renderBrowse(); $("list").scrollTop = 0; return; }
+    const r = e.target.closest("[data-packgo]"); if (!r) return;
+    const pk = PM.find((x) => x.name === r.dataset.packgo); if (!pk) return;
+    if (pk.name === (currentPack || "")) { $("q").value = ""; bTab = "browse"; limits = {}; refresh(false); renderBrowse(); $("list").scrollTop = 0; }
+    else { localStorage.setItem("pack", pk.name); sessionStorage.setItem("goBrowse", "browse"); location.reload(); }
   });
-  $("multiGo").onclick = () => { selecting = false; dropLayer("multi"); renderBrowse(); };
-  $("multiCancel").onclick = () => { scope = []; selecting = false; dropLayer("multi"); syncScopeLayer(); renderBrowse(); };
+  $("multiGo").onclick = () => { if (sel.size) saveSheet(); };
+  $("multiCancel").onclick = () => { selecting = false; sel.clear(); syncSel(); renderBrowse(); };
   function refresh(fit) {
-    const f = filters(), all = P.routes.filter((r) => passes(r, f));
+    const f = filters(), all = P.routes.filter((r) => passes(r, f) && (!split || inScopeR(r)));
     lastVisible = all.filter((r) => r.lat != null);
     const n = activeFilters(f);
     $("badge").hidden = !n; $("badge").textContent = n;
@@ -721,6 +834,18 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   // ---------- wall / area page
   let apId = null, apTab = null; const apStack = [];
   function areaBack() { if (apStack.length) openArea(apStack.pop(), null, true); else closeArea(); }
+  const distLabel = (m) => SET.units === "metric" ? (m < 950 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`) : (m * 3.281 < 1000 ? `${Math.round(m * 3.281 / 10) * 10} ft` : `${(m / 1609.34).toFixed(1)} mi`);
+  function nearbyWalls(id) { // closest other walls to this one, within 2 km, nearest first
+    const p = wallPos[id]; if (!p) return [];
+    const R = 6371000, rad = Math.PI / 180, out = [];
+    wallsAll.forEach((w) => {
+      if (w.id === id || !wallPos[w.id] || inArea(w.id, id) || inArea(id, w.id)) return;
+      const q = wallPos[w.id], dLat = (q[0] - p[0]) * rad, dLon = (q[1] - p[1]) * rad;
+      const h = Math.sin(dLat / 2) ** 2 + Math.cos(p[0] * rad) * Math.cos(q[0] * rad) * Math.sin(dLon / 2) ** 2, m = 2 * R * Math.asin(Math.sqrt(h));
+      if (m <= 2000) out.push({ w, m });
+    });
+    return out.sort((a, b) => a.m - b.m).slice(0, 14);
+  }
   function openArea(id, tab, isBack) {
     const a = areaById[id]; if (!a) return;
     if (!(routesByArea[id] || []).length && !isBack) return scopeTo([id]);
@@ -750,12 +875,14 @@ function start(P, BASE, packNames, currentPack, packMeta) {
         else if (sort === "grade") rows.sort((a, b) => (a.gs || "z").localeCompare(b.gs || "z") || (a.gk ?? 99) - (b.gk ?? 99));
         else if (sort === "stars") rows.sort((a, b) => (b.stars || 0) - (a.stars || 0) || (b.votes || 0) - (a.votes || 0));
         const opts = [["lr", "Left to right"], ["az", "A–Z"], ["grade", "Grade"], ["stars", "Stars"]];
-        body.innerHTML = `<div class="sortbar"><select id="wallSort">${opts.map(([k, l]) => `<option value="${k}"${k === sort ? " selected" : ""}>${l}</option>`).join("")}</select><span class="note">${hidden ? `${hidden} of ${direct.length} don't match your filters (greyed)` : "Numbered in order along the wall, as Mountain Project lists them."}</span></div>` + rows.map((r) => routeRow(r, pos.get(r.id), null, !ok(r))).join("");
+        const nb = nearbyWalls(id), nearHtml = nb.length ? `<div class="sec"><h3>Nearby walls</h3></div><div class="neighbors" id="nearw">${nb.map(({ w, m }) => `<button type="button" data-nw="${w.id}"><small>${distLabel(m)}</small><span class="nm">${esc(short(w.n))}</span></button>`).join("")}</div>` : "";
+        body.innerHTML = nearHtml + `<div class="sortbar"><select id="wallSort">${opts.map(([k, l]) => `<option value="${k}"${k === sort ? " selected" : ""}>${l}</option>`).join("")}</select><span class="note">${hidden ? `${hidden} of ${direct.length} don't match your filters (greyed)` : "In order along the wall, as Mountain Project lists them."}</span></div>` + rows.map((r) => routeRow(r, pos.get(r.id), null, !ok(r))).join("");
         $("wallSort").onchange = (e) => { localStorage.setItem("wallSort", e.target.value); render(); };
       }
       else if (apTab === "topo") body.innerHTML = gallery(topos);
       else if (apTab === "photo") body.innerHTML = gallery(plain);
       else body.innerHTML = `${EN.areas[id] ? `<div class="sec bar"><h3>Summary <small>written by AI from the description and comments below</small></h3><div class="prose">${prose(EN.areas[id])}</div></div>` : ""}${a.desc ? `<div class="sec bar"><h3>Description</h3><div class="prose">${prose(a.desc)}</div></div>` : ""}${a.access ? `<div class="sec bar"><h3>Getting there</h3><div class="prose">${prose(a.access)}</div></div>` : ""}${!a.desc && !a.access ? '<div class="empty">No description.</div>' : ""}${(commentsBy["area:" + id] || []).length ? `<div class="sec"><h3>Comments \u00b7 ${commentsBy["area:" + id].length}</h3>${commentsHtml(commentsBy["area:" + id])}</div>` : ""}`;
+      body.querySelectorAll("[data-nw]").forEach((b) => (b.onclick = () => openArea(b.dataset.nw)));
       wire(body); wireComments(body); body.scrollTop = 0;
     };
     $("apTabs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; apTab = b.dataset.t; [...$("apTabs").children].forEach((x) => x.classList.toggle("on", x === b)); render(); };
@@ -832,7 +959,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     const sibs = routesByArea[r.area] || [], idx = sibs.findIndex((s) => s.id === id);
     const cm = commentsBy["route:" + id] || [];
     const photos = (photosBy["route:" + id] || []).concat(photosBy["area:" + r.area] || []);
-    const facts = [(r.types || []).join(" · "), r.ft ? fmtLen(r.ft) : "", r.pitches ? `${r.pitches} pitches` : "", r.stars ? `${r.stars} ★ (${r.votes})` : "", r.ticks != null ? `${r.ticks} ticks` : ""].filter(Boolean);
+    const facts = [(r.types || []).join(" · "), r.ft ? fmtLen(r.ft) : "", r.pitches ? `${r.pitches} pitches` : "", r.stars ? `${st1(r.stars)} ★ (${r.votes})` : "", r.ticks != null ? `${r.ticks} ticks` : ""].filter(Boolean);
     const nf = filters(); const next = sibs.length > 1 ? `<div class="sec"><h3>Routes next door · ${idx + 1} of ${sibs.length} along the wall</h3></div><div class="neighbors" id="nbrs">${sibs.map((s, i) => `<button data-n="${s.id}" class="${s.id === id ? "cur" : ""}${passes(s, nf) ? "" : " dim"}"><small>${i + 1} · ${esc(s.g || "?")}</small><span class="nm">${esc(s.n)}</span></button>`).join("")}</div>` : "";
     const d = $("detail");
     d.innerHTML = `<div class="rbar"><button type="button" class="icon" data-close aria-label="Back">&#8249;</button><div class="rtitle"><h2>${esc(r.n)}</h2><div class="path">${esc(areaPath(r.area))}</div></div>${starBtn("r:" + id)}<span class="grade-pill">${esc(r.g || "?")}</span></div>
@@ -1017,13 +1144,15 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   function renderSettings(list) {
     const opt = (key, val, label) => `<button type="button" data-set="${key}" data-val="${val}" class="${SET[key] === val ? "on" : ""}">${label}</button>`;
     list.innerHTML = `<div class="settings"><div class="settings-h">Settings</div>
-      <div class="sec"><h3>Appearance</h3><div class="field"><span>Colour theme</span><div class="seg">${opt("theme", "system", "System")}${opt("theme", "light", "Light")}${opt("theme", "dark", "Dark")}</div></div></div>
+      <div class="sec"><h3>Appearance</h3><div class="field"><span>Light or dark</span><div class="seg">${opt("theme", "system", "System")}${opt("theme", "light", "Light")}${opt("theme", "dark", "Dark")}</div></div>
+        <div class="field"><span>App colour</span><div class="swatches">${Object.keys(ACCENTS).map((k) => `<button type="button" data-set="accent" data-val="${k}" class="swatch${(SET.accent || "green") === k ? " on" : ""}" aria-label="${k}" style="background:${ACCENTS[k] ? ACCENTS[k].l : "#1f5c43"}"></button>`).join("")}</div></div>
+        <div class="field"><span>Climb type colours</span><div class="palopts">${Object.entries(PALETTES).map(([k, p]) => `<button type="button" data-set="palette" data-val="${k}" class="palopt${(SET.palette || "pastel") === k ? " on" : ""}"><span class="sw">${["Sport", "Trad", "TR", "Boulder"].map((t) => `<i style="background:${p.f[t]};${p.s ? "box-shadow:0 0 0 1.5px " + p.s[t] : ""}"></i>`).join("")}</span>${p.name}</button>`).join("")}</div></div></div>
       ${P.hasBoundaries ? `<div class="sec"><h3>Map</h3><div class="field"><span>Park, wilderness and restricted-land boundaries</span><div class="seg">${opt("bounds", "on", "Show")}${opt("bounds", "off", "Hide")}</div></div></div>` : ""}
       <div class="sec"><h3>Units</h3><div class="field"><span>Route length</span><div class="seg">${opt("units", "imperial", "Feet")}${opt("units", "metric", "Metres")}</div></div></div>
       ${syncCard()}
       <div class="sec"><h3>Your data</h3><button type="button" class="more" data-export>Copy the whole log (everyone) as JSON</button></div>
       <div class="sec"><h3>About</h3><div class="note">Crag Finder \u00b7 ${esc(P.root.name)} \u00b7 ${P.routes.length.toLocaleString()} routes, ${wallsAll.length.toLocaleString()} walls</div></div></div>`;
-    list.querySelectorAll("[data-set]").forEach((b) => (b.onclick = () => { SET[b.dataset.set] = b.dataset.val; localStorage.setItem("settings", JSON.stringify(SET)); applySettings(); if (b.dataset.set === "bounds") drawBoundaries(); renderSettings(list); }));
+    list.querySelectorAll("[data-set]").forEach((b) => (b.onclick = () => { SET[b.dataset.set] = b.dataset.val; localStorage.setItem("settings", JSON.stringify(SET)); applySettings(); if (b.dataset.set === "palette") { redraw(); } if (b.dataset.set === "accent" || b.dataset.set === "palette") renderSettings(list); if (b.dataset.set === "bounds") drawBoundaries(); renderSettings(list); }));
     wireSync(list);
     list.querySelectorAll("[data-export]").forEach((b) => (b.onclick = () => { const t = JSON.stringify(LOG, null, 1); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => (b.textContent = "Copied \u2713"), () => (b.textContent = "Couldn't copy")); }));
   }
@@ -1159,18 +1288,32 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     };
   }
   function setView(v) {
-    view = v;
+    view = v; if (v !== "browse" && split) { split = false; document.body.classList.remove("split"); $("splitBtn").classList.remove("on"); if (focusLayer) { focusLayer.remove(); focusLayer = null; } }
     document.querySelectorAll("#nav button").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
-    $("panel").hidden = v === "map"; document.body.classList.toggle("list-view", v !== "map"); closeArea(); closeDetail();
+    $("panel").hidden = v === "map"; document.body.classList.toggle("list-view", v !== "map" && !split); closeArea(); closeDetail();
     if (v === "map") dropLayer("view"); else pushLayer("view", () => setView("map"));
-    if (v !== "browse") { selecting = false; dropLayer("multi"); dropLayer("scope"); } else if (scope.length) pushLayer("scope", scopeBack);
-    if (v === "browse" && $("q").value.trim() && !selecting) { bTab = "all"; limits = {}; }
+    if (v !== "browse") { selecting = false; dropLayer("multi"); }
+    if (v === "browse" && $("q").value.trim() && !selecting) { limits = {}; }
     refresh(false); if (v === "map") map.invalidateSize(); updateChip();
   }
   document.querySelectorAll("#nav button").forEach((b) => (b.onclick = () => setView(b.dataset.view)));
+  $("splitBtn").onclick = () => setSplit(!split);
+  // drag the grip to resize the map/list split; the position is remembered
+  const splitMin = () => 150, splitMax = () => innerHeight - 64 - 110;
+  const applySplit = (y) => { y = Math.max(splitMin(), Math.min(splitMax(), y)); document.body.style.setProperty("--splitTop", y + "px"); document.body.classList.toggle("split-short", y < 330); return y; };
+  const loadSplit = () => applySplit(innerHeight * (parseFloat(localStorage.getItem("splitFrac")) || 0.5));
+  addEventListener("resize", () => { if (split) { loadSplit(); map.invalidateSize(); } });
+  (() => {
+    const g = $("splitGrip"); let drag = false, raf = 0;
+    const settle = () => { map.invalidateSize(); if (m3) m3.resize(); };
+    g.addEventListener("pointerdown", (e) => { drag = true; g.setPointerCapture(e.pointerId); e.preventDefault(); });
+    g.addEventListener("pointermove", (e) => { if (!drag) return; applySplit(e.clientY - 13); if (!raf) raf = requestAnimationFrame(() => { raf = 0; settle(); }); });
+    const end = (e) => { if (!drag) return; drag = false; const y = applySplit(e.clientY - 13); localStorage.setItem("splitFrac", String(y / innerHeight)); settle(); };
+    g.addEventListener("pointerup", end); g.addEventListener("pointercancel", end);
+  })();
   const openFilters = () => { $("filterSheet").hidden = false; $("scrim").hidden = false; pushLayer("filters", closeFilters); };
   const closeFilters = () => { $("filterSheet").hidden = true; $("scrim").hidden = true; dropLayer("filters"); };
-  $("filterBtn").onclick = openFilters; $("scrim").onclick = closeFilters; $("apply").onclick = () => { closeFilters(); refresh(view === "map"); };
+  $("filterBtn").onclick = openFilters; $("scrim").onclick = closeFilters; $("apply").onclick = () => { closeFilters(); refresh(view === "map" && $("area").value !== P.root.id); };
   $("reset").onclick = () => {
     $("area").value = P.root.id; $("votes").value = 0; typeOn.clear(); typeSet.forEach((t) => typeOn.add(t));
     document.querySelectorAll("#types .chip").forEach((c) => c.classList.add("on"));
@@ -1178,8 +1321,8 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     minStars = 0; [...$("stars").children].forEach((c, i) => c.classList.toggle("on", i === 0));
     fillRange("ymin", "ymax", "yds"); fillRange("vmin", "vmax", "v"); refresh(false);
   };
-  ["q", "area", "ymin", "ymax", "vmin", "vmax", "votes"].forEach((id) => ($(id).oninput = () => { if (id === "q" && $("q").value.trim() && view === "browse") { bTab = "all"; limits = {}; } refresh(false); }));
-  $("area").onchange = () => refresh(view === "map");
+  ["q", "area", "ymin", "ymax", "vmin", "vmax", "votes"].forEach((id) => ($(id).oninput = () => { if (id === "q" && view === "browse") { limits = {}; } refresh(false); }));
+  $("area").onchange = () => refresh(view === "map" && $("area").value !== P.root.id);
 
   function fitAll() {
     const rs = P.routes.filter((r) => r.lat != null); if (!rs.length) return map.fitBounds([[0, 0], [1, 1]]);
@@ -1192,7 +1335,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   setTimeout(() => { map.invalidateSize(); fitAll(); redraw(); }, 350);
 
   window.__crag = { get PM() { return PM; }, updateChip, sync, openLog, LOG, starred, S, queueStar, enter3D, exit3D, get m3() { return m3; }, openArea, openRoute, setView, map, get level() { return level(); } }; // handy for debugging over adb
-  if (sessionStorage.getItem("goBrowse")) { bTab = sessionStorage.getItem("goBrowse"); sessionStorage.removeItem("goBrowse"); setView("browse"); }
+  if (sessionStorage.getItem("goBrowse")) { bTab = "browse"; sessionStorage.removeItem("goBrowse"); setView("browse"); }
 }
 
 const PACK_DIR = "dev.peterwilliams.cragpack/files/packs";
