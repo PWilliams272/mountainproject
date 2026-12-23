@@ -73,7 +73,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
 
   // ---------- stars (saved on the phone, per pack): "r:<id>" for routes, "a:<id>" for walls and areas
   // ---------- settings (typical app preferences, saved on the phone)
-  let SET = { theme: "system", units: "imperial", bounds: "on" };
+  let SET = { theme: "system", units: "imperial", bounds: "on", terrain: 1.0 };
   try { Object.assign(SET, JSON.parse(localStorage.getItem("settings") || "{}")); } catch (e) { /* keep defaults */ }
   function applySettings() { if (SET.theme === "system") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = SET.theme; }
   applySettings();
@@ -233,8 +233,8 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   // Level of detail: groups of walls -> walls -> individual climbs, chosen from the zoom.
   // two-finger twist rotates the flat map; the compass shows when it is turned and snaps back to north
   const compass = $("compass"), needle = $("needle");
-  const onRotate = () => { const b = map.getBearing ? map.getBearing() : 0, d = ((b % 360) + 360) % 360; compass.hidden = d < 0.5 || d > 359.5 || !!m3; needle.style.transformOrigin = "12px 12px"; needle.style.transform = `rotate(${-b}deg)`; };
-  map.on("rotate", onRotate); compass.onclick = () => { map.setBearing(0); onRotate(); };
+  const onRotate = () => { const b = m3 ? m3.getBearing() : map.getBearing ? map.getBearing() : 0, d = ((b % 360) + 360) % 360; compass.hidden = false; needle.style.transformOrigin = "12px 12px"; needle.style.transform = `rotate(${-b}deg)`; };
+  map.on("rotate", onRotate); compass.onclick = () => { if (m3) m3.easeTo({ bearing: 0, duration: 250 }); else map.setBearing(0); onRotate(); }; onRotate();
   const LEVEL_ZOOM = { walls: 15, routes: 17 };
   // Overview: zoomed far out, each loaded pack is one pill on the map. Tap one to go to that pack.
   const PACK_ZOOM = 10;
@@ -246,6 +246,14 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     }
     return list;
   })();
+  const packChip = $("packChip");
+  const updateChip = () => {
+    const me = (m) => m.name === (currentPack || ""), cur = PM.find(me), inB = (m, p) => p.lat >= m.bounds[0] - 0.03 && p.lat <= m.bounds[2] + 0.03 && p.lng >= m.bounds[1] - 0.03 && p.lng <= m.bounds[3] + 0.03;
+    let other = null;
+    if (!m3 && view === "map" && PM.length > 1 && map.getZoom() >= PACK_ZOOM) { const c = map.getCenter(); if (!cur || !inB(cur, c)) other = PM.find((m) => !me(m) && inB(m, c)) || null; }
+    packChip.hidden = !other; if (other) { packChip.textContent = "Open " + (other.label || other.name); packChip.dataset.pack = other.name; }
+  };
+  packChip.onclick = () => { localStorage.setItem("pack", packChip.dataset.pack); location.reload(); };
   const level = (zoom) => { if (zoom === undefined && !m3 && PM.length && map.getZoom() < PACK_ZOOM) return "packs"; const z = zoom ?? (m3 ? m3.getZoom() + 1 : map.getZoom()); return z >= LEVEL_ZOOM.routes ? "routes" : z >= LEVEL_ZOOM.walls ? "walls" : "groups"; };
   const groupMap = {}; // sector id -> its walls
   P.areas.filter((a) => isWall(a) && wallPos[a.id]).forEach((w) => { const g = w.parent && areaById[w.parent] ? w.parent : w.id; (groupMap[g] ||= []).push(w); });
@@ -403,7 +411,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     }
   }
   const redraw = () => { if (m3) return render3D(); drawRoutes(); drawLabels(); };
-  map.on("zoomend", redraw); map.on("moveend", drawLabels); map.on("moveend", scheduleTrails);
+  map.on("zoomend", redraw); map.on("moveend", drawLabels); map.on("moveend", scheduleTrails); map.on("moveend", updateChip); updateChip();
 
   // ---------- 3D view: MapLibre with offline elevation tiles, same data and levels as the flat map
   const have3D = has("dem") && window.maplibregl;
@@ -431,6 +439,19 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     const b = $("basemap").value, vis = (id, on) => m3.getLayer(id) && m3.setLayoutProperty(id, "visibility", on ? "visible" : "none");
     vis("topo", b === "Topo"); vis("imagery", b === "Satellite"); vis("naip", b === "Satellite");
   }
+  let _wc = null;
+  const wallCount = () => { if (!_wc) { _wc = {}; P.routes.forEach((r) => { _wc[r.area] = (_wc[r.area] || 0) + 1; }); } return _wc; };
+  function placeLabels(cand, posOf, textOf, cap, place, dot) { // greedy, screen-space de-overlap
+    const box = m3.getContainer().getBoundingClientRect(), taken = [], shown = [];
+    cand.sort((p, q) => (q.hot - p.hot) || (q.n - p.n));
+    for (const x of cand) {
+      const pos = posOf(x), pt = m3.project([pos[1], pos[0]]);
+      if (pt.x < -20 || pt.y < -20 || pt.x > box.width + 20 || pt.y > box.height + 20) continue;
+      const text = textOf(x), w = Math.min(text.length, 22) * 6.6 + 22, r = { x0: pt.x - w / 2, x1: pt.x + w / 2, y0: pt.y - 34, y1: pt.y + 2 };
+      if (pt.y > box.height * 0.2 && shown.length < cap && !taken.some((t) => r.x0 < t.x1 && r.x1 > t.x0 && r.y0 < t.y1 && r.y1 > t.y0)) { taken.push(r); shown.push(x); place(x, pos, text); }
+      else if (dot) dot(x, pos);
+    }
+  }
   function render3D() {
     if (!m3 || !m3Ready) return;
     m3Markers.forEach((m) => m.remove()); m3Markers = [];
@@ -442,9 +463,15 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     if (lv === "routes") {
       lastVisible.forEach((r) => feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [r.lon, r.lat] }, properties: { id: r.id, r: r.id === selected ? 9 : starred.has("r:" + r.id) ? 8 : 6, c: color(r), s: starred.has("r:" + r.id) ? 1 : 0 } }));
     } else if (lv === "walls") {
-      P.areas.filter((a) => isWall(a) && wallPos[a.id]).forEach((a) => mark(wallPos[a.id], (hotArea(a.id) ? "\u2605 " : "") + esc(short(a.n)), "m3-pin" + (hotArea(a.id) ? " hot" : ""), () => openArea(a.id)));
+      // few labels: only walls in view, busiest/starred first, and none that would overlap a label already placed; the rest are small dots
+      const cand = P.areas.filter((a) => isWall(a) && wallPos[a.id]).map((a) => ({ a, hot: hotArea(a.id), n: wallCount()[a.id] || 0 }));
+      placeLabels(cand, (x) => wallPos[x.a.id], (x) => (x.hot ? "\u2605 " : "") + short(x.a.n), 20,
+        (x, pos, text) => mark(pos, esc(text), "m3-pin" + (x.hot ? " hot" : ""), () => openArea(x.a.id)),
+        (x, pos) => feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [pos[1], pos[0]] }, properties: { area: x.a.id, r: 4, c: accent, s: 0 } }));
     } else {
-      groups.forEach((g) => mark(g.pos, `${esc(g.n)} <small>${g.walls.length}</small>`, "m3-grp", () => m3.fitBounds(g.walls.reduce((b, w) => b.extend([wallPos[w.id][1], wallPos[w.id][0]]), new maplibregl.LngLatBounds()), { padding: 80, maxZoom: 16.5, pitch: 60 })));
+      placeLabels(groups.map((g) => ({ g, hot: false, n: g.walls.length })), (x) => x.g.pos, (x) => x.g.n, 14,
+        (x, pos, text) => mark(pos, `${esc(text)} <small>${x.g.walls.length}</small>`, "m3-grp", () => m3.fitBounds(x.g.walls.reduce((b, w) => b.extend([wallPos[w.id][1], wallPos[w.id][0]]), new maplibregl.LngLatBounds()), { padding: 80, maxZoom: 16.5, pitch: 60 })),
+        null);
     }
     m3.getSource("pts").setData({ type: "FeatureCollection", features: feats });
   }
@@ -454,16 +481,16 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     const c = map.getCenter(), z = Math.max(map.getZoom() - 1, 8);
     if (!m3) {
       maplibregl.setWorkerUrl(new URL("vendor/maplibre/maplibre-gl-csp-worker.js", location.href).href);
-      m3 = new maplibregl.Map({ container: "map3d", style: m3Style(), center: [c.lng, c.lat], zoom: z, pitch: 60, bearing: 0, maxPitch: 80, maxZoom: 20, minZoom: 8, attributionControl: { compact: true }, canvasContextAttributes: { antialias: true } });
-      m3.on("load", () => {
+      m3 = new maplibregl.Map({ container: "map3d", style: m3Style(), center: [c.lng, c.lat], zoom: z, pitch: 60, bearing: 0, maxPitch: 80, maxZoom: 20, minZoom: 8, attributionControl: { compact: true }, pixelRatio: Math.min(window.devicePixelRatio || 1, 1.5), fadeDuration: 0, maxTileCacheSize: 60, canvasContextAttributes: { antialias: false } });
+      m3.on("rotate", onRotate); m3.on("load", () => {
         m3Ready = true;
-        m3.setTerrain({ source: "dem", exaggeration: 1.4 });
-        m3.on("click", "dots", (e) => openRoute(e.features[0].properties.id));
+        m3.setTerrain({ source: "dem", exaggeration: Math.max(0.01, +SET.terrain) });
+        m3.on("click", "dots", (e) => { const p = e.features[0].properties; if (p.area) openArea(p.area); else openRoute(p.id); });
         m3.on("click", (e) => { if (!$("detail").hidden && !m3.queryRenderedFeatures(e.point, { layers: ["dots"] }).length) closeDetail(); });
         m3.on("mouseenter", "dots", () => (m3.getCanvas().style.cursor = "pointer"));
-        m3.on("zoomend", render3D);
+        let rt = 0; m3.on("moveend", () => { clearTimeout(rt); rt = setTimeout(render3D, 150); });
         if (window.TRAILS) {
-          m3.addSource("trails", { type: "geojson", data: { type: "FeatureCollection", features: window.TRAILS.lines.filter((l) => l.k === "trail").map((l) => ({ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: l.c.map((q) => [q[1], q[0]]) } })) } });
+          m3.addSource("trails", { type: "geojson", data: { type: "FeatureCollection", features: (prepTrails(), trailIdx.filter((t) => t.l.k === "trail" && t.len >= 250).slice(0, 4000).map((t) => ({ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: t.l.c.map((q) => [q[1], q[0]]) } }))) }, tolerance: 1 }); // only the longer trails: drawing every one over terrain was the lag
           m3.addLayer({ id: "trails", type: "line", source: "trails", layout: { visibility: showTrails ? "visible" : "none" }, paint: { "line-color": "#c2570c", "line-width": 2, "line-dasharray": [2, 1.5] } }, "dots");
         }
         m3Basemap(); render3D();
@@ -474,11 +501,22 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     if (!m3) return;
     const c = m3.getCenter(); map.setView([c.lat, c.lng], m3.getZoom() + 1, { animate: false });
     m3Markers.forEach((m) => m.remove()); m3Markers = [];
-    m3.remove(); m3 = null; m3Ready = false;
+    m3.remove(); m3 = null; m3Ready = false; onRotate();
     $("map3d").hidden = true; $("map").style.visibility = ""; $("btn3d").classList.remove("on"); dropLayer("3d");
     map.invalidateSize(); redraw();
   }
-  $("btn3d").onclick = () => (m3 ? exit3D() : enter3D());
+  {
+    const b = $("btn3d"), pop = $("m3Set"), rng = $("m3sr"), val = $("m3sv"); let t = 0, held = false;
+    const show = () => { rng.value = SET.terrain; val.textContent = (+SET.terrain).toFixed(1) + "\u00d7"; };
+    const apply = () => { SET.terrain = +rng.value; localStorage.setItem("settings", JSON.stringify(SET)); show(); if (m3 && m3Ready) m3.setTerrain({ source: "dem", exaggeration: Math.max(0.01, SET.terrain) }); };
+    rng.oninput = apply; $("m3sx").onclick = () => { rng.value = 1; apply(); };
+    const close = () => { pop.hidden = true; dropLayer("m3set"); };
+    b.addEventListener("pointerdown", () => { held = false; clearTimeout(t); t = setTimeout(() => { held = true; show(); pop.hidden = false; pushLayer("m3set", close); }, 500); });
+    ["pointerup", "pointercancel", "pointerleave"].forEach((ev) => b.addEventListener(ev, () => clearTimeout(t)));
+    b.onclick = (e) => { if (held) { held = false; e.preventDefault(); return; } if (!pop.hidden) close(); (m3 ? exit3D : enter3D)(); };
+    b.addEventListener("contextmenu", (e) => e.preventDefault());
+    document.addEventListener("pointerdown", (e) => { if (!pop.hidden && !e.target.closest("#m3Set") && e.target !== b && !b.contains(e.target)) close(); });
+  }
   $("basemap").addEventListener("change", m3Basemap);
 
   // ---------- generic pieces
@@ -490,42 +528,70 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     el.querySelectorAll("[data-area]").forEach((n) => (n.onclick = () => openArea(n.dataset.area)));
     el.querySelectorAll("[data-star]").forEach((n) => (n.onclick = (e) => { e.stopPropagation(); toggleStar(n.dataset.star); }));
     el.querySelectorAll("[data-tick]").forEach((n) => (n.onclick = (e) => { e.stopPropagation(); openLog(n.dataset.tick); }));
-    el.querySelectorAll("[data-pick]").forEach((n) => { // tap = look at this area; press and hold = pick several
-      let t = null, fired = false; const id = n.dataset.pick;
-      n.addEventListener("touchstart", () => { fired = false; t = setTimeout(() => { fired = true; if (!multi) startMulti(id); }, 450); }, { passive: true });
+    el.querySelectorAll("[data-sel]").forEach((n) => { // tap = open (or toggle while selecting); press and hold = start selecting
+      let t = null, fired = false; const id = n.dataset.sel, kind = n.dataset.kind;
+      n.addEventListener("touchstart", () => { fired = false; if (view !== "browse") return; t = setTimeout(() => { fired = true; if (!selecting) startSelect(id); }, 450); }, { passive: true });
       ["touchend", "touchmove", "touchcancel"].forEach((ev) => n.addEventListener(ev, () => clearTimeout(t), { passive: true }));
       n.addEventListener("contextmenu", (e) => e.preventDefault());
-      n.onclick = () => { if (fired) { fired = false; return; } multi ? toggleMulti(id) : scopeTo([id]); };
+      n.onclick = () => { if (fired) { fired = false; return; } if (selecting && view === "browse") toggleSel(id); else if (kind === "area") scopeTo([id]); else openArea(id); };
     });
   }
-  const wallRow = (a) => {
+  const wallRow = (a, sub) => {
     const rs = routesIn(a.id), tp = photosIn(a.id).filter((p) => p.kind === "topo").length;
-    return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}" data-area="${a.id}"><div class="meta"><div class="name">${esc(short(a.n))}</div><div class="sub">${esc(areaPath(a.parent))}</div></div><div class="badge">${rs.length} route${rs.length === 1 ? "" : "s"}${tp ? "<br>" + tp + " topo" + (tp === 1 ? "" : "s") : ""}</div>${starBtn("a:" + a.id)}</div>`;
+    const on = selecting && view === "browse", pick = on && (scope.includes(a.id) || inherited(a.id));
+    return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}${pick ? " picked" : ""}" data-area="${a.id}" data-sel="${a.id}" data-kind="wall">${on ? `<span class="check${inherited(a.id) ? " inh" : ""}">${pick ? "\u2713" : ""}</span>` : ""}<div class="meta"><div class="name">${esc(short(a.n))}</div><div class="sub">${sub != null ? esc(sub) : esc(areaPath(a.parent))}</div></div><div class="badge">${rs.length} route${rs.length === 1 ? "" : "s"}${tp ? "<br>" + tp + " topo" + (tp === 1 ? "" : "s") : ""}</div>${starBtn("a:" + a.id)}</div>`;
   };
   const areaName = (a) => String(a.n).replace(/ Climbing$/, "");
   const areaRow = (a) => {
     const ws = wallsOfArea[a.id] || wallsAll.filter((w) => inArea(w.id, a.id)), rn = ws.reduce((s, w) => s + routesByArea[w.id].length, 0), sub = pathOf(a.id).slice(1, AREA_DEPTH).map(areaName).join(" \u203a ");
-    const pick = multi && multi.has(a.id);
-    return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}${pick ? " picked" : ""}" data-pick="${a.id}">${multi ? `<span class="check">${pick ? "\u2713" : ""}</span>` : ""}<div class="meta"><div class="name">${esc(areaName(a))}</div><div class="sub">${esc(sub) || "&nbsp;"}</div></div><div class="badge">${ws.length} wall${ws.length === 1 ? "" : "s"}<br>${rn} route${rn === 1 ? "" : "s"}</div>${starBtn("a:" + a.id)}</div>`;
+    const on = selecting && view === "browse", pick = on && (scope.includes(a.id) || inherited(a.id));
+    return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}${pick ? " picked" : ""}" data-sel="${a.id}" data-kind="area">${on ? `<span class="check${inherited(a.id) ? " inh" : ""}">${pick ? "\u2713" : ""}</span>` : ""}<div class="meta"><div class="name">${esc(areaName(a))}</div><div class="sub">${esc(sub) || "&nbsp;"}</div></div><div class="badge">${ws.length} wall${ws.length === 1 ? "" : "s"}<br>${rn} route${rn === 1 ? "" : "s"}</div>${starBtn("a:" + a.id)}</div>`;
   };
 
   // ---------- Browse: one page with Areas | Walls | Routes | Topos | Photos, limited to the chosen areas
-  let bTab = "walls", multi = null, limits = {};
-  const BTABS = [["areas", "Areas"], ["walls", "Walls"], ["routes", "Routes"], ["topo", "Topos"], ["photo", "Photos"]];
+  let bTab = "all", selecting = false, limits = {}, scopeOpen = false, othersOpen = false; const collapsed = new Set();
+  const BTABS = [["all", "All"], ["packs", "Packs"], ["areas", "Areas"], ["walls", "Walls"], ["routes", "Routes"]];
   const PAGE = { routes: 300, topo: 90, photo: 90, walls: 400, areas: 400 };
   const moreBtn = (k, total, shown) => total > shown ? `<button type="button" class="more" data-more="${k}">Show more (${(total - shown).toLocaleString()} left)</button>` : "";
   function scopedPhotos(f) {
     const seen = new Set();
     return (scope.length ? scope : [f.area]).flatMap(photosIn).filter((p) => !seen.has(p.id) && seen.add(p.id));
   }
-  function scopeBack() { scope = []; bTab = "areas"; limits = {}; renderBrowse(); $("list").scrollTop = 0; }
+  const inherited = (id) => scope.some((s) => s !== id && inArea(id, s));
+  const syncScopeLayer = () => (scope.length ? pushLayer("scope", scopeBack) : dropLayer("scope"));
+  function scopeBack() { scope = []; selecting = false; dropLayer("multi"); bTab = "areas"; limits = {}; renderBrowse(); $("list").scrollTop = 0; }
   function scopeTo(ids) {
-    multi = null; dropLayer("multi"); scope = ids; bTab = "walls"; limits = {};
+    selecting = false; dropLayer("multi"); scope = ids; bTab = "walls"; limits = {};
     if (view !== "browse") setView("browse"); else renderBrowse();
-    pushLayer("scope", scopeBack); $("list").scrollTop = 0;
+    syncScopeLayer(); $("list").scrollTop = 0;
   }
-  function startMulti(id) { multi = new Set([id]); pushLayer("multi", () => { multi = null; renderBrowse(); }); renderBrowse(); }
-  function toggleMulti(id) { multi.has(id) ? multi.delete(id) : multi.add(id); if (!multi.size) { multi = null; dropLayer("multi"); } renderBrowse(); }
+  function startSelect(id) { selecting = true; if (id && !scope.includes(id) && !inherited(id)) scope = [...scope, id]; pushLayer("multi", () => { selecting = false; renderBrowse(); }); syncScopeLayer(); renderBrowse(); }
+  function toggleSel(id) { if (inherited(id)) return; scope = scope.includes(id) ? scope.filter((x) => x !== id) : [...scope, id]; syncScopeLayer(); renderBrowse(); }
+  // savedSel selections: named sets of areas/walls, per pack, kept on this phone
+  const savedKey = "sel:" + (currentPack || P.root.name);
+  let savedSel = []; try { savedSel = JSON.parse(localStorage.getItem(savedKey) || "[]").filter((s) => s && Array.isArray(s.ids)); } catch (e) { /* none */ }
+  const persistSaved = () => localStorage.setItem(savedKey, JSON.stringify(savedSel));
+  const selName = (id) => areaName(areaById[id] || { n: id });
+  function scopeBarHtml() {
+    const chip = (id) => `<span class="scopechip">${esc(selName(id))}<button type="button" data-unscope="${id}" aria-label="Remove">\u00d7</button></span>`;
+    const many = scope.length > 3;
+    let h = many ? `<button type="button" class="scopechip sumchip" data-scopeopen>${scope.length} selected ${scopeOpen ? "\u25b4" : "\u25be"}</button>` : "";
+    if (!many || scopeOpen) h += scope.map(chip).join("");
+    if (scope.length) h += `<button type="button" class="scopetool" data-savesel>Save</button><button type="button" class="scopetool" data-unscope="*">Clear</button>`;
+    if (savedSel.length) h += `<button type="button" class="scopetool" data-savedmenu>Saved \u25be</button>`;
+    return h;
+  }
+  function openSaved() {
+    const menu = $("savedMenu"), close = () => { menu.hidden = true; dropLayer("savedSel"); };
+    const def = scope.slice(0, 2).map(selName).join(" + ") + (scope.length > 2 ? ` + ${scope.length - 2} more` : "");
+    menu.innerHTML = (scope.length ? `<div class="sv-new"><input id="svName" type="text" maxlength="60" placeholder="Name this selection" value="${esc(def)}"><button type="button" id="svSave" class="primary">Save</button></div>` : "") +
+      (savedSel.length ? `<div class="pm-h">Saved selections</div>` + savedSel.map((s, i) => `<div class="sv-row"><button type="button" class="sv-go" data-svgo="${i}">${esc(s.name)}<small>${s.ids.length} selected</small></button><button type="button" class="sv-del" data-svdel="${i}" aria-label="Delete">\u00d7</button></div>`).join("") : (scope.length ? "" : `<div class="empty">Nothing savedSel yet.</div>`));
+    menu.hidden = false; pushLayer("savedSel", close);
+    const save = menu.querySelector("#svSave");
+    if (save) save.onclick = () => { const nm = $("svName").value.trim() || def; savedSel = [...savedSel.filter((s) => s.name !== nm), { name: nm, ids: [...scope] }]; persistSaved(); close(); renderBrowse(); };
+    menu.querySelectorAll("[data-svgo]").forEach((b) => (b.onclick = () => { const s = savedSel[+b.dataset.svgo]; close(); scopeTo(s.ids.filter((id) => areaById[id])); }));
+    menu.querySelectorAll("[data-svdel]").forEach((b) => (b.onclick = () => { savedSel.splice(+b.dataset.svdel, 1); persistSaved(); close(); renderBrowse(); if (savedSel.length) openSaved(); }));
+  }
   function renderStars(list) {
     const ks = [...starred], as = ks.filter((k) => k[0] === "a").map((k) => areaById[k.slice(2)]).filter(Boolean), rs = ks.filter((k) => k[0] === "r").map((k) => routeById[k.slice(2)]).filter(Boolean);
     const areas = as.filter((a) => !isWall(a)), walls = as.filter(isWall);
@@ -539,37 +605,64 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   function renderBrowse() {
     const list = $("list"), starsView = view === "stars", logView = view === "log", setView_ = view === "settings";
     $("panel").classList.toggle("stars", starsView || logView || setView_);
-    $("multiBar").hidden = starsView || logView || setView_ || !multi;
+    $("multiBar").hidden = starsView || logView || setView_ || !selecting;
     if (setView_) return renderSettings(list);
     if (logView) return renderLog(list);
     if (starsView) return renderStars(list);
     const f = filters(), q = f.q, within = (a) => f.area === P.root.id || inArea(a.id, f.area);
     const all = P.routes.filter((r) => passes(r, f) && inScope(r.area));
-    const walls = wallsAll.filter((a) => inScope(a.id) && (!q || short(a.n).toLowerCase().includes(q)) && within(a));
+    const wallMatch = (a) => (!q || short(a.n).toLowerCase().includes(q)) && within(a);
+    const walls = wallsAll.filter((a) => inScope(a.id) && wallMatch(a)), otherWalls = selecting && scope.length ? wallsAll.filter((a) => !inScope(a.id) && wallMatch(a)) : [];
     const areas = areaIds.map((id) => areaById[id]).filter((a) => (!q || short(a.n).toLowerCase().includes(q)) && (within(a) || inArea(f.area, a.id)))
       .sort((a, b) => pathOf(a.id).map((x) => x.n).join("/").localeCompare(pathOf(b.id).map((x) => x.n).join("/")));
     const photos = scopedPhotos(f), topos = photos.filter((p) => p.kind === "topo"), plain = photos.filter((p) => p.kind !== "topo");
-    const counts = { areas: areas.length, walls: walls.length, routes: all.length, topo: topos.length, photo: plain.length };
-    $("bTabs").innerHTML = BTABS.map(([k, l]) => `<button data-b="${k}" class="${k === bTab ? "on" : ""}" type="button">${l}<small>${counts[k].toLocaleString()}</small></button>`).join("");
-    $("bScope").hidden = !scope.length;
-    $("bScope").innerHTML = scope.map((id) => `<span class="scopechip">${esc(areaName(areaById[id]))}<button type="button" data-unscope="${id}" aria-label="Remove">\u00d7</button></span>`).join("") + `<button type="button" class="scopeclear" data-unscope="*">Everywhere</button>`;
-    if (multi) { $("multiGo").textContent = `Show walls in ${multi.size} area${multi.size === 1 ? "" : "s"}`; }
+    const packHits = PM.filter((pk) => !q || (pk.label || pk.name || "").toLowerCase().includes(q));
+    const counts = { all: null, packs: packHits.length, areas: areas.length, walls: walls.length, routes: all.length, topo: topos.length, photo: plain.length };
+    $("bTabs").innerHTML = BTABS.map(([k, l]) => `<button data-b="${k}" class="${k === bTab ? "on" : ""}" type="button">${l}${counts[k] == null ? "" : `<small>${counts[k].toLocaleString()}</small>`}</button>`).join("");
+    $("bScope").hidden = !scope.length && !savedSel.length;
+    $("bScope").innerHTML = scopeBarHtml();
+    if (selecting) { $("multiGo").textContent = `Done \u00b7 ${scope.length} selected`; $("multiCancel").textContent = "Clear"; }
     const lim = (k) => limits[k] || PAGE[k];
-    if (bTab === "areas") {
-      list.innerHTML = (multi ? `<div class="note">Tap areas to add or remove them, then press Show.</div>` : `<div class="note">Tap an area to see its walls. Press and hold to pick several.</div>`) + (areas.map(areaRow).join("") || `<div class="empty">No areas match.</div>`);
+    const packStrip = "";
+    const packRow = (pk) => `<div class="row packrow" data-packgo="${esc(pk.name)}"><div class="meta"><div class="name">${esc(pk.label || pk.name)}</div><div class="sub">${(pk.routes || 0).toLocaleString()} routes${pk.name === currentPack ? " \u00b7 open now" : " \u00b7 tap to open"}</div></div></div>`;
+    const packNote = PM.length > 1 && bTab !== "packs" ? `<div class="note packnote">In pack: <b>${esc((PM.find((m) => m.name === (currentPack || "")) || {}).label || P.root.name)}</b></div>` : "";
+    if (bTab === "all") {
+      const N = 6, sec = (title, n, html, tab) => n ? `<div class="group">${title}<small> ${n.toLocaleString()}</small></div>${html}${n > N ? `<button type="button" class="seeall" data-tab="${tab}">Show all ${n.toLocaleString()} ${title.toLowerCase()} \u203a</button>` : ""}` : "";
+      const byStars = [...all].sort((a, b) => (b.stars || 0) - (a.stars || 0) || (b.votes || 0) - (a.votes || 0));
+      const html = sec("Packs", packHits.length, packHits.slice(0, N).map(packRow).join(""), "packs") + sec("Areas", areas.length, areas.slice(0, N).map(areaRow).join(""), "areas") + sec("Walls", walls.length, walls.slice(0, N).map(wallRow).join(""), "walls") + sec("Routes", all.length, byStars.slice(0, N).map((r) => routeRow(r, null, areaPath(r.area))).join(""), "routes");
+      list.innerHTML = packNote + (html || `<div class="empty">Nothing matches.</div>`);
+    } else if (bTab === "packs") {
+      list.innerHTML = packHits.map(packRow).join("") || `<div class="empty">No packs match.</div>`;
+    } else if (bTab === "areas") {
+      list.innerHTML = packNote + `<div class="note selnote"><span>${selecting ? "Tap areas to select them. Walls and Routes update as you go." : "Tap an area to see its walls."}</span><button type="button" class="linkbtn" data-selmode>${selecting ? "Done" : "Select"}</button></div>` + (areas.map(areaRow).join("") || `<div class="empty">No areas match.</div>`);
     } else if (bTab === "walls") {
-      const hdr = (w) => { const p = pathOf(w.id), i = p.findIndex((x) => x.id === areaOf[w.id]); return p.slice(scope.length === 1 ? i + 1 : i, p.length - 1).map((x) => short(x.n)).join(" \u203a "); };
-      const rows = walls.map((w) => [hdr(w), w]).sort((a, b) => a[0].localeCompare(b[0]) || (a[1].ord ?? 0) - (b[1].ord ?? 0));
-      let last = null, html = "";
-      rows.slice(0, lim("walls")).forEach(([h, w]) => { if (h !== last) { if (h) html += `<div class="group">${esc(h)}</div>`; last = h; } html += wallRow(w); });
-      list.innerHTML = (html || `<div class="empty">No walls match.</div>`) + moreBtn("walls", rows.length, lim("walls"));
+      // one heading per area; any deeper sub-areas are shown on each wall's own line, not as extra headings
+      const hdr = (w) => short((areaById[areaOf[w.id]] || {}).n || "");
+      const below = (w) => { const p = pathOf(w.id), i = p.findIndex((x) => x.id === areaOf[w.id]); return p.slice(i + 1, p.length - 1).map((x) => short(x.n)).join(" \u203a "); };
+      const build = (ws, n, cap) => {
+        const rows = ws.map((w) => [hdr(w), w]).sort((a, b) => a[0].localeCompare(b[0]) || (a[1].ord ?? 0) - (b[1].ord ?? 0)), cnt = {};
+        rows.forEach(([h]) => (cnt[h] = (cnt[h] || 0) + 1));
+        let last = null, html = "", shown = 0;
+        for (const [h, w] of rows) {
+          if (shown >= cap) break;
+          if (h !== last) { if (h) html += `<div class="group collapsible" data-grp="${esc(h)}"><span class="chev">${collapsed.has(h) ? "\u25b8" : "\u25be"}</span>${esc(h)}<small> ${cnt[h]}</small></div>`; last = h; }
+          if (collapsed.has(h)) continue;
+          html += wallRow(w, below(w) || "\u00a0"); shown++;
+        }
+        return [html, rows.length];
+      };
+      const [mainHtml, total] = build(walls, scope.length, lim("walls"));
+      const open = othersOpen || !!q;
+      const othersHtml = otherWalls.length ? `<div class="group collapsible" data-others><span class="chev">${open ? "\u25be" : "\u25b8"}</span>Add more walls<small> ${otherWalls.length}</small></div>${open ? build(otherWalls, 0, lim("walls"))[0] : ""}` : "";
+      const note = `<div class="note selnote"><span>${selecting ? "Tap walls to add them to your selection." : "Tap a wall to open it."}</span><button type="button" class="linkbtn" data-selmode>${selecting ? "Done" : "Select"}</button></div>`;
+      list.innerHTML = packNote + note + (mainHtml || `<div class="empty">No walls match.</div>`) + moreBtn("walls", total, lim("walls")) + othersHtml;
     } else if (bTab === "routes") {
       const sort = localStorage.getItem("routeSort") || "grade", rows = [...all];
       if (sort === "az") rows.sort((a, b) => a.n.localeCompare(b.n));
       else if (sort === "stars") rows.sort((a, b) => (b.stars || 0) - (a.stars || 0) || (b.votes || 0) - (a.votes || 0));
       else rows.sort((a, b) => (a.gs || "z").localeCompare(b.gs || "z") || (a.gk ?? 99) - (b.gk ?? 99) || a.n.localeCompare(b.n));
       const opts = [["grade", "Grade"], ["az", "A\u2013Z"], ["stars", "Stars"]];
-      list.innerHTML = `<div class="sortbar"><select id="routeSort">${opts.map(([k, l]) => `<option value="${k}"${k === sort ? " selected" : ""}>${l}</option>`).join("")}</select></div>` +
+      list.innerHTML = packNote + `<div class="sortbar"><select id="routeSort">${opts.map(([k, l]) => `<option value="${k}"${k === sort ? " selected" : ""}>${l}</option>`).join("")}</select></div>` +
         (rows.length ? rows.slice(0, lim("routes")).map((r) => routeRow(r, null, areaPath(r.area))).join("") : `<div class="empty">No routes match these filters.</div>`) + moreBtn("routes", rows.length, lim("routes"));
       $("routeSort").onchange = (e) => { localStorage.setItem("routeSort", e.target.value); renderBrowse(); };
     } else {
@@ -578,19 +671,33 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     }
     wire(list);
   }
+  $("list").addEventListener("click", (e) => {
+    const sa = e.target.closest("[data-tab]"); if (sa) { bTab = sa.dataset.tab; limits = {}; renderBrowse(); $("list").scrollTop = 0; return; }
+    const r = e.target.closest("[data-packgo]"); if (!r) return;
+    const pk = PM.find((x) => x.name === r.dataset.packgo); if (!pk) return;
+    if (pk.name === (currentPack || "")) { $("q").value = ""; bTab = "areas"; limits = {}; refresh(false); renderBrowse(); $("list").scrollTop = 0; }
+    else { localStorage.setItem("pack", pk.name); sessionStorage.setItem("goBrowse", "areas"); location.reload(); }
+  });
   $("bTabs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; bTab = b.dataset.b; limits = {}; renderBrowse(); $("list").scrollTop = 0; };
   $("bScope").onclick = (e) => {
+    if (e.target.closest("[data-scopeopen]")) { scopeOpen = !scopeOpen; return renderBrowse(); }
+    if (e.target.closest("[data-savesel]") || e.target.closest("[data-savedmenu]")) return openSaved();
     const b = e.target.closest("[data-unscope]"); if (!b) return;
     scope = b.dataset.unscope === "*" ? [] : scope.filter((x) => x !== b.dataset.unscope);
-    if (!scope.length) dropLayer("scope");
-    renderBrowse();
+    syncScopeLayer(); renderBrowse();
   };
+  $("list").addEventListener("click", (e) => {
+    const top = $("list").scrollTop;
+    const g = e.target.closest("[data-grp]"); if (g) { const k = g.dataset.grp; collapsed.has(k) ? collapsed.delete(k) : collapsed.add(k); renderBrowse(); $("list").scrollTop = top; return; }
+    if (e.target.closest("[data-others]")) { othersOpen = !othersOpen; renderBrowse(); $("list").scrollTop = top; return; }
+    if (e.target.closest("[data-selmode]")) { if (selecting) { selecting = false; dropLayer("multi"); renderBrowse(); } else startSelect(null); }
+  });
   $("list").addEventListener("click", (e) => {
     const m = e.target.closest("[data-more]"); if (!m) return;
     const k = m.dataset.more, top = $("list").scrollTop; limits[k] = (limits[k] || PAGE[k]) + PAGE[k]; renderBrowse(); $("list").scrollTop = top;
   });
-  $("multiGo").onclick = () => scopeTo([...multi]);
-  $("multiCancel").onclick = () => { multi = null; dropLayer("multi"); renderBrowse(); };
+  $("multiGo").onclick = () => { selecting = false; dropLayer("multi"); renderBrowse(); };
+  $("multiCancel").onclick = () => { scope = []; selecting = false; dropLayer("multi"); syncScopeLayer(); renderBrowse(); };
   function refresh(fit) {
     const f = filters(), all = P.routes.filter((r) => passes(r, f));
     lastVisible = all.filter((r) => r.lat != null);
@@ -1056,8 +1163,9 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     document.querySelectorAll("#nav button").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
     $("panel").hidden = v === "map"; document.body.classList.toggle("list-view", v !== "map"); closeArea(); closeDetail();
     if (v === "map") dropLayer("view"); else pushLayer("view", () => setView("map"));
-    if (v !== "browse") { multi = null; dropLayer("multi"); dropLayer("scope"); } else if (scope.length) pushLayer("scope", scopeBack);
-    refresh(false); if (v === "map") map.invalidateSize();
+    if (v !== "browse") { selecting = false; dropLayer("multi"); dropLayer("scope"); } else if (scope.length) pushLayer("scope", scopeBack);
+    if (v === "browse" && $("q").value.trim() && !selecting) { bTab = "all"; limits = {}; }
+    refresh(false); if (v === "map") map.invalidateSize(); updateChip();
   }
   document.querySelectorAll("#nav button").forEach((b) => (b.onclick = () => setView(b.dataset.view)));
   const openFilters = () => { $("filterSheet").hidden = false; $("scrim").hidden = false; pushLayer("filters", closeFilters); };
@@ -1070,7 +1178,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     minStars = 0; [...$("stars").children].forEach((c, i) => c.classList.toggle("on", i === 0));
     fillRange("ymin", "ymax", "yds"); fillRange("vmin", "vmax", "v"); refresh(false);
   };
-  ["q", "area", "ymin", "ymax", "vmin", "vmax", "votes"].forEach((id) => ($(id).oninput = () => refresh(false)));
+  ["q", "area", "ymin", "ymax", "vmin", "vmax", "votes"].forEach((id) => ($(id).oninput = () => { if (id === "q" && $("q").value.trim() && view === "browse") { bTab = "all"; limits = {}; } refresh(false); }));
   $("area").onchange = () => refresh(view === "map");
 
   function fitAll() {
@@ -1083,7 +1191,8 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   applyToggles(); fitAll(); refresh(false);
   setTimeout(() => { map.invalidateSize(); fitAll(); redraw(); }, 350);
 
-  window.__crag = { sync, openLog, LOG, starred, S, queueStar, enter3D, exit3D, get m3() { return m3; }, openArea, openRoute, setView, map, get level() { return level(); } }; // handy for debugging over adb
+  window.__crag = { get PM() { return PM; }, updateChip, sync, openLog, LOG, starred, S, queueStar, enter3D, exit3D, get m3() { return m3; }, openArea, openRoute, setView, map, get level() { return level(); } }; // handy for debugging over adb
+  if (sessionStorage.getItem("goBrowse")) { bTab = sessionStorage.getItem("goBrowse"); sessionStorage.removeItem("goBrowse"); setView("browse"); }
 }
 
 const PACK_DIR = "dev.peterwilliams.cragpack/files/packs";

@@ -1978,7 +1978,9 @@ var leafletRotate = (() => {
   });
 
   // src/L.Map.TouchGestures.js
-  var ROTATE_DEAD_ZONE = 16; // degrees of twist ignored when a pinch starts north-up
+  var ROTATE_DEAD_ZONE = 24; // degrees of twist ignored when a pinch starts north-up
+  var ROTATE_MIN_ARC = 34; // px the fingers must also travel sideways (not just in/out) before a twist counts
+  var ROTATE_SNAP = 9; // degrees: letting go this close to north snaps back to north
   var zoomOption = L.version.startsWith("2.") ? "pinchZoom" : "touchZoom";
   function touchToContainerPoint(map, touch) {
     const container = map.getContainer(), rect = container.getBoundingClientRect();
@@ -2123,15 +2125,15 @@ var leafletRotate = (() => {
         this._zooming = false;
       }
       if (this.rotate) {
-        this._startTheta = Math.atan(vector.x / vector.y);
+        // Crag Finder patch: angle via atan2 (the original atan(x/y) plus a 180-degree fix-up for y<0 made the twist
+        // read ~180 degrees for some finger orders, which flipped north to the bottom once a dead zone was added).
+        this._startPhi = Math.atan2(vector.y, vector.x);
         this._startBearing = map.getBearing();
         const startDeg = (this._startBearing % 360 + 360) % 360;
-        this._northUp = startDeg < 1 || startDeg > 359;
+        this._northUp = startDeg < 20 || startDeg > 340;
         this._rotEngaged = false;
         this._rotOffset = 0;
-        if (vector.y < 0) {
-          this._startBearing += 180;
-        }
+        this._rotHold = 0;
         this._rotating = true;
       } else {
         this._rotating = false;
@@ -2183,21 +2185,23 @@ var leafletRotate = (() => {
         return;
       }
       if (this._rotating) {
-        const theta = Math.atan(vector.x / vector.y);
-        let bearingDelta = (theta - this._startTheta) * (180 / Math.PI);
-        if (vector.y < 0) {
-          bearingDelta += 180;
-        }
+        // twist of the finger line since the gesture began, clockwise positive, in (-180, 180]
+        let bearingDelta = -(Math.atan2(vector.y, vector.x) - this._startPhi) * (180 / Math.PI);
         // Crag Finder patch: starting north-up, ignore small twists so an ordinary pinch-zoom does not rotate the map.
         // Rotation starts only once the twist is clearly deliberate (past ROTATE_DEAD_ZONE degrees), without a jump.
         bearingDelta = (bearingDelta % 360 + 540) % 360 - 180;
         if (this._northUp) {
           if (!this._rotEngaged) {
-            if (Math.abs(bearingDelta) < ROTATE_DEAD_ZONE) {
+            // a pinch that is mostly in/out needs a bigger, clearly sideways twist; fingers close together are noisy
+            const arc = p1.distanceTo(p2) * Math.abs(bearingDelta) * (Math.PI / 180), zoomy = Math.abs(Math.log(scale)) > 0.25, dz = zoomy ? ROTATE_DEAD_ZONE * 1.5 : ROTATE_DEAD_ZONE;
+            // must hold for several consecutive moves (a one-frame spike is not a rotation), and rotation then
+            // starts from zero at that moment (offset = the twist so far), so there is never a sudden jump
+            this._rotHold = (Math.abs(bearingDelta) >= dz && arc >= ROTATE_MIN_ARC) ? (this._rotHold || 0) + 1 : 0;
+            if (this._rotHold < 4) {
               bearingDelta = 0;
             } else {
               this._rotEngaged = true;
-              this._rotOffset = Math.sign(bearingDelta) * ROTATE_DEAD_ZONE;
+              this._rotOffset = bearingDelta;
             }
           }
           if (this._rotEngaged) bearingDelta -= this._rotOffset;
@@ -2242,6 +2246,10 @@ var leafletRotate = (() => {
      */
     _onTouchEnd() {
       const gesture = this._gesture;
+      if (this._moved && this._rotating) { // letting go within a few degrees of north snaps back to north
+        const bb = (this._map.getBearing() % 360 + 540) % 360 - 180;
+        if (bb && Math.abs(bb) < ROTATE_SNAP) this._map.setBearing(0);
+      }
       delete this._gesture;
       if (gesture === "pitch" || gesture === "pending" || !this._moved || !(this._zooming || this._rotating)) {
         this._zooming = false;
@@ -2255,11 +2263,13 @@ var leafletRotate = (() => {
       L.DomEvent.off(document, "touchmove", this._onTouchMove, this);
       L.DomEvent.off(document, "touchend touchcancel", this._onTouchEnd, this);
       if (this.zoom) {
-        if (this._map.options.zoomAnimation) {
-          this._map._animateZoom(this._center, this._map._limitZoom(this._zoom), true, this._map.options.zoomSnap);
-        } else {
-          this._map._resetView(this._center, this._map._limitZoom(this._zoom));
-        }
+        // Crag Finder patch: settle to the snapped zoom at once. The animated settle (~0.25-0.5 s) blocked panning,
+        // since touches are ignored while the map is animating a zoom.
+        // (and no _resetView: that clears and reloads every tile, which showed as a flash). Finish where the fingers left it;
+        // tiles are kept and re-scaled, then refreshed in place.
+        const m = this._map, z = Math.max(m.getMinZoom(), Math.min(m.getMaxZoom(), this._zoom));
+        if (z !== m.getZoom()) m._move(this._center, z, { pinch: true, round: false });
+        m._moveEnd(true);
       }
     }
   });
