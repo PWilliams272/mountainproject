@@ -961,19 +961,18 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     const pics = ranked((photosBy["route:" + id] || []).concat(photosBy["area:" + r.area] || []).filter(hasImg)).slice(0, 8);
     const facts = [(r.types || []).join(" \u00b7 "), r.ft ? fmtLen(r.ft) : "", r.pitches ? `${r.pitches} pitches` : "", r.stars ? `${st1(r.stars)} \u2605 (${r.votes})` : ""].filter(Boolean).join("  \u00b7  ");
     const desc = String(r.desc || "").replace(/\s+/g, " ").trim();
-    const pk = $("peek");
-    pk.innerHTML = `<div class="pk-top"><span class="grade-pill">${esc(r.g || "?")}</span><div class="pk-t"><b>${esc(r.n)}</b><small>${esc(areaPath(r.area))}</small></div>${starBtn("r:" + id)}<button type="button" class="icon" data-pkclose aria-label="Close">&times;</button></div>
+    const pk = $("peek"); pk.classList.remove("wall");
+    pk.innerHTML = `<div class="pk-top"><span class="grade-pill">${esc(r.g || "?")}</span><div class="pk-t" data-pkopen role="button"><b>${esc(r.n)}</b><small>${esc(areaPath(r.area))}</small></div>${starBtn("r:" + id)}<button type="button" class="icon" data-pkopen aria-label="Open route page">&#8250;</button><button type="button" class="icon" data-pkclose aria-label="Close">&times;</button></div>
       ${facts ? `<div class="pk-f">${esc(facts)}</div>` : ""}
       ${pics.length ? `<div class="pk-pics">${pics.map((p) => `<img data-pp="${p.id}" loading="lazy" src="${photoSrc(p, false)}">`).join("")}</div>` : ""}
       ${desc ? `<div class="pk-d">${esc(desc)}</div>` : ""}
-      <div class="pk-nav"><button type="button" class="icon" data-pkstep="-1" ${idx <= 0 ? "disabled" : ""} aria-label="Previous route">&#8249;</button>
+      <div class="pk-nav">
         <div class="neighbors" id="pkn">${sibs.map((s) => `<button data-pn="${s.id}" class="${s.id === id ? "cur" : ""}"><span class="nm">${esc(s.n)}</span><small>${esc(s.g || "")}</small></button>`).join("")}</div>
-        <button type="button" class="icon" data-pkstep="1" ${idx < 0 || idx >= sibs.length - 1 ? "disabled" : ""} aria-label="Next route">&#8250;</button></div>
-      <button type="button" class="pill pk-open" data-pkopen>Open full page \u203a</button>`;
+      </div>
+`;
     pk.hidden = false; document.body.classList.add("peek-open"); if (!wasOpen) pushLayer("peek", closePeek);
     pk.querySelector("[data-pkclose]").onclick = closePeek;
-    pk.querySelector("[data-pkopen]").onclick = () => { const i = id; closePeek(true); openRoute(i); };
-    pk.querySelectorAll("[data-pkstep]").forEach((b) => (b.onclick = () => { const s = sibs[idx + +b.dataset.pkstep]; if (s) peekRoute(s.id, true); }));
+    pk.querySelectorAll("[data-pkopen]").forEach((b) => (b.onclick = () => { const i = id; closePeek(true); openRoute(i); }));
     pk.querySelectorAll("[data-pn]").forEach((b) => (b.onclick = () => peekRoute(b.dataset.pn, true)));
     pk.querySelectorAll("[data-star]").forEach((b) => (b.onclick = () => toggleStar(b.dataset.star)));
     pk.querySelectorAll("img[data-pp]").forEach((im) => (im.onclick = () => showPhoto(P.photos.find((p) => p.id === im.dataset.pp))));
@@ -1006,15 +1005,16 @@ function start(P, BASE, packNames, currentPack, packMeta) {
       <div class="pk-f">${esc(facts)}</div>
       ${pics.length ? `<div class="pk-pics">${pics.map((p) => `<img data-pp="${p.id}" loading="lazy" src="${photoSrc(p, false)}">`).join("")}</div>` : ""}
       ${desc ? `<div class="pk-d">${esc(desc)}</div>` : ""}
-      ${pkWalls.length > 1 ? `<div class="pk-nav"><button type="button" class="icon" data-pkstep="-1" ${idx <= 0 ? "disabled" : ""} aria-label="Previous wall">&#8249;</button>
+      ${pkWalls.length > 1 ? `<div class="pk-nav">
         <div class="neighbors" id="pkn">${pkWalls.map((w) => `<button data-pw="${w}" class="${w === id ? "cur" : ""}"><span class="nm">${esc(short(areaById[w].n))}</span><small>${routesIn(w).length} routes</small></button>`).join("")}</div>
-        <button type="button" class="icon" data-pkstep="1" ${idx >= pkWalls.length - 1 ? "disabled" : ""} aria-label="Next wall">&#8250;</button></div>` : ""}
-      <button type="button" class="pill pk-open" data-pkopen>Open wall page \u203a</button>`;
-    pk.hidden = false; document.body.classList.add("peek-open"); if (!wasOpen) pushLayer("peek", closePeek);
+      </div>` : ""}
+      <button type="button" class="pill pk-open" data-pkopen>Open wall page \u203a</button>
+      <div class="pk-rl">${rs.map((r) => `<div class="row" data-pr="${r.id}"><span class="grade-pill">${esc(r.g || "?")}</span><div class="meta"><div class="name">${esc(r.n)}</div><div class="sub">${r.stars ? st1(r.stars) + " \u2605" : ""}</div></div>${typeTag(r)}</div>`).join("")}</div>`;
+    pk.classList.add("wall"); pk.scrollTop = 0; pk.hidden = false; document.body.classList.add("peek-open"); if (!wasOpen) pushLayer("peek", closePeek);
     pk.querySelector("[data-pkclose]").onclick = closePeek;
     pk.querySelector("[data-pkopen]").onclick = () => { closePeek(true); openArea(id); };
-    pk.querySelectorAll("[data-pkstep]").forEach((b) => (b.onclick = () => { const w = pkWalls[idx + +b.dataset.pkstep]; if (w) peekWall(w, true, true); }));
     pk.querySelectorAll("[data-pw]").forEach((b) => (b.onclick = () => peekWall(b.dataset.pw, true, true)));
+    pk.querySelectorAll("[data-pr]").forEach((b) => (b.onclick = () => { const i = b.dataset.pr; closePeek(true); openRoute(i); }));
     pk.querySelectorAll("[data-star]").forEach((b) => (b.onclick = () => toggleStar(b.dataset.star)));
     pk.querySelectorAll("img[data-pp]").forEach((im) => (im.onclick = () => showPhoto(P.photos.find((p) => p.id === im.dataset.pp))));
     const cur = pk.querySelector(".neighbors .cur"); if (cur) cur.scrollIntoView({ inline: "center", block: "nearest" });

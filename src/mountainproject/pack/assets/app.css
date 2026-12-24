@@ -424,3 +424,11 @@ body.peek-open .fab:not(#compass), body.peek-open #keyWrap { display: none; }
 .pk-open { display: block; margin: 8px auto 0; }
 .lbl.route { pointer-events: auto; cursor: pointer; }
 .maplibregl-marker-covered { pointer-events: auto; }
+
+#peek.wall { height: min(490px, 68vh); overflow-y: auto; overscroll-behavior: contain; }
+#peek.wall .pk-top { position: sticky; top: -10px; z-index: 2; background: var(--surface); margin: -10px -12px 0; padding: 10px 12px 6px; }
+.pk-rl { margin-top: 8px; } .pk-rl .row { padding: 8px 10px; margin-bottom: 6px; background: var(--chip); }
+.pk-rl .grade-pill { flex: none; min-width: 48px; text-align: center; font-weight: 800; font-size: 14px; padding: 4px 8px; border-radius: 10px; background: var(--accent); color: var(--accent-ink); }
+
+.pk-t[data-pkopen] { cursor: pointer; }
+.pk-nav .neighbors { -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 22px, #000 calc(100% - 34px), transparent 100%); mask-image: linear-gradient(90deg, transparent 0, #000 22px, #000 calc(100% - 34px), transparent 100%); }
