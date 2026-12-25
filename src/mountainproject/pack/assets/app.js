@@ -169,8 +169,14 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     };
   }
   // photo order: drawn topos, then labelled walls, then plain walls, then other, climber shots last. Nothing is hidden.
-  const RANK = { topo: 0, labelled_wall: 1, wall: 2, other: 3, climber: 4 };
-  const photoRank = (p) => { const l = (EN.photos || {})[p.id]; return p.kind === "topo" ? 0 : l in RANK ? RANK[l] : 2.5; };
+  const RANK = { topo: 0, topo_photo: 0, topo_page: 0.1, topo_sketch: 0.2, wall_map: 0.3, labelled_wall: 1, wall: 2, climber_wall: 2.5, other: 3, climber: 4 };
+  const photoLabel = (p) => (EN.photos || {})[p.id];
+  const photoRank = (p) => { const l = photoLabel(p); return p.kind === "topo" ? (l === "topo_page" || l === "topo_sketch" || l === "wall_map" ? RANK[l] : 0) : l in RANK ? RANK[l] : 2.5; };
+  // topos and maps: anything that shows where routes or walls are (drawn lines, guidebook page, sketch, map, route names added)
+  const TOPOISH = new Set(["topo", "topo_photo", "topo_page", "topo_sketch", "wall_map", "labelled_wall"]);
+  const isTopoish = (p) => p.kind === "topo" || TOPOISH.has(photoLabel(p));
+  const PHOTO_BADGE = { topo: "TOPO", topo_photo: "TOPO", topo_page: "GUIDEBOOK", topo_sketch: "SKETCH", wall_map: "MAP", labelled_wall: "LABELLED" };
+  const photoBadge = (p) => PHOTO_BADGE[photoLabel(p)] || (p.kind === "topo" ? "TOPO" : "");
   const ranked = (items) => items.map((p, i) => [p, i]).sort((a, b) => photoRank(a[0]) - photoRank(b[0]) || a[1] - b[1]).map((x) => x[0]);
   const routeTags = (r) => ((EN.routes[r.id] || {}).t || []).map((x) => x[0]);
   let minStars = 0;
@@ -579,7 +585,8 @@ function start(P, BASE, packNames, currentPack, packMeta) {
 
   // ---------- generic pieces
   const routeRow = (r, num, where, dim) => `<div class="row${dim ? " dim" : ""}${starred.has("r:" + r.id) ? " starred" : ""}${tickState(r.id) === "sent" ? " done" : ""}" data-route="${r.id}"><span class="grade">${esc(r.g || "?")}</span><div class="meta"><div class="name">${esc(r.n)}</div><div class="sub">${where ? esc(where) : [(r.types || []).length > 1 ? esc(r.types.join(" · ")) : "", r.stars ? st1(r.stars) + "★" + (r.votes ? " (" + r.votes + ")" : "") : ""].filter(Boolean).join(" · ") || "&nbsp;"}</div></div>${typeTag(r)}${tickBtn(r.id)}${starBtn("r:" + r.id)}</div>`;
-  const gallery = (items) => items.length ? `<div class="gallery">${ranked(items).map((p) => { const o = photoOwner(p); return `<figure data-photo="${p.id}"><img loading="lazy" src="${photoSrc(p)}"><figcaption>${esc(o ? o.n : "")}</figcaption></figure>`; }).join("")}</div>` : `<div class="empty">Nothing here.</div>`;
+  const gallery = (items) => items.length ? `<div class="gallery">${ranked(items).map((p) => { const o = photoOwner(p); return `<figure data-photo="${p.id}"><img loading="lazy" src="${photoSrc(p)}">${photoBadge(p) ? `<span class="tag">${photoBadge(p)}</span>` : ""}<figcaption>${esc(o ? o.n : "")}</figcaption></figure>`; }).join("")}</div>` : "";
+  const gallery2 = (own, below, ownLabel, belowLabel) => (own.length || below.length) ? (own.length ? (below.length ? `<div class="sec"><h3>${ownLabel}</h3></div>` : "") + gallery(own) : "") + (below.length ? (own.length ? `<div class="sec"><h3>${belowLabel}</h3></div>` : "") + gallery(below) : "") : `<div class="empty">Nothing here.</div>`;
   function wire(el) {
     el.querySelectorAll("[data-route]").forEach((n) => { // tap opens the route; press and hold offers actions
       let t = null, fired = false; const id = n.dataset.route;
@@ -597,17 +604,17 @@ function start(P, BASE, packNames, currentPack, packMeta) {
       n.addEventListener("touchstart", () => { fired = false; if (view !== "browse") return; t = setTimeout(() => { fired = true; if (!selecting) startSelect(id); }, 450); }, { passive: true });
       ["touchend", "touchmove", "touchcancel"].forEach((ev) => n.addEventListener(ev, () => clearTimeout(t), { passive: true }));
       n.addEventListener("contextmenu", (e) => e.preventDefault());
-      n.onclick = (e) => { if (fired) { fired = false; return; } if (e.target.closest("[data-pick]")) return toggleSel(id); nodeTap(id); };
+      n.onclick = (e) => { if (fired) { fired = false; return; } if (e.target.closest("[data-pick]")) return toggleSel(id); if (e.target.closest("[data-page]")) return openArea(id); nodeTap(id); };
     });
   }
   const wallRow = (a, sub) => {
-    const rs = routesIn(a.id), tp = photosIn(a.id).filter((p) => p.kind === "topo").length;
+    const rs = routesIn(a.id), tp = photosIn(a.id).filter(isTopoish).length;
     return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}" data-area="${a.id}"><div class="meta"><div class="name">${esc(short(a.n))}</div><div class="sub">${sub != null ? esc(sub) : esc(areaPath(a.parent))}</div></div><div class="badge">${rs.length} route${rs.length === 1 ? "" : "s"}${tp ? "<br>" + tp + " topo" + (tp === 1 ? "" : "s") : ""}</div>${starBtn("a:" + a.id)}</div>`;
   };
   const areaName = (a) => String(a.n).replace(/ Climbing$/, "");
   const areaRow = (a) => {
     const ws = wallsOfArea[a.id] || wallsAll.filter((w) => inArea(w.id, a.id)), rn = ws.reduce((s, w) => s + routesByArea[w.id].length, 0), sub = pathOf(a.id).slice(1, AREA_DEPTH).map(areaName).join(" \u203a ");
-    return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}" data-sel="${a.id}"><div class="meta"><div class="name">${esc(areaName(a))}</div><div class="sub">${esc(sub) || "&nbsp;"}</div></div><div class="badge">${ws.length} wall${ws.length === 1 ? "" : "s"}<br>${rn} route${rn === 1 ? "" : "s"}</div>${starBtn("a:" + a.id)}</div>`;
+    return `<div class="row${starred.has("a:" + a.id) ? " starred" : ""}" data-sel="${a.id}"><div class="meta"><div class="name">${esc(areaName(a))}</div><div class="sub">${esc(sub) || "&nbsp;"}</div></div><div class="badge">${ws.length} wall${ws.length === 1 ? "" : "s"}<br>${rn} route${rn === 1 ? "" : "s"}</div><button type="button" class="pg" data-page="${a.id}" aria-label="Open area page">&#8250;</button>${starBtn("a:" + a.id)}</div>`;
   };
 
 
@@ -718,7 +725,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     const areas = as.filter((a) => !isWall(a)), walls = as.filter(isWall);
     let html = "";
     if (areas.length) html += `<div class="group">Areas</div>` + areas.map(areaRow).join("");
-    if (walls.length) html += `<div class="group">Walls</div>` + walls.map(wallRow).join("");
+    if (walls.length) html += `<div class="group">Walls</div>` + walls.map((w) => wallRow(w)).join("");
     if (rs.length) html += `<div class="group">Routes</div>` + rs.map((r) => routeRow(r, null, areaPath(r.area))).join("");
     list.innerHTML = html || `<div class="empty">Nothing starred yet.<br>Tap \u2606 on any area, wall or route to keep it here and highlight it on the map.</div>`;
     wire(list);
@@ -727,7 +734,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   function nodeRow(c, sub, depth) {
     const cont = isContainer(c.id), st = stat(c.id), tick = sel.has(c.id), open = cont && expanded.has(c.id), d = depth || 0;
     const badge = cont ? `${st.kids} area${st.kids === 1 ? "" : "s"} \u00b7 ${st.routes.toLocaleString()} route${st.routes === 1 ? "" : "s"}` : `${st.routes.toLocaleString()} route${st.routes === 1 ? "" : "s"}`;
-    return `<div class="row node d${Math.min(d, 6)}${open ? " open" : ""}${tick ? " picked" : ""}${starred.has("a:" + c.id) ? " starred" : ""}" data-sel="${c.id}" style="--d:${Math.min(d, 6)}"><span class="tw">${cont ? CHEV(open) : ""}</span><div class="meta"><div class="name">${esc(areaName(c))}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div><div class="badge">${badge}</div>${selecting ? `<span class="pick${tick ? " on" : ""}" data-pick="${c.id}" role="checkbox" aria-checked="${tick}">${tick ? "\u2713" : ""}</span>` : ""}</div>`;
+    return `<div class="row node d${Math.min(d, 6)}${open ? " open" : ""}${tick ? " picked" : ""}${starred.has("a:" + c.id) ? " starred" : ""}" data-sel="${c.id}" style="--d:${Math.min(d, 6)}"><span class="tw">${cont ? CHEV(open) : ""}</span><div class="meta"><div class="name">${esc(areaName(c))}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div><div class="badge">${badge}</div>${cont && !selecting ? `<button type="button" class="pg" data-page="${c.id}" aria-label="Open area page">&#8250;</button>` : ""}${selecting ? `<span class="pick${tick ? " on" : ""}" data-pick="${c.id}" role="checkbox" aria-checked="${tick}">${tick ? "\u2713" : ""}</span>` : ""}</div>`;
   }
   function treeHtml(id, depth) { // one level of the tree; every open level is listed right under its parent
     let h = "";
@@ -844,7 +851,9 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   const photosOf = (nodes, attr) => [...nodes].map((n) => P.photos.find((p) => p.id === n.dataset[attr])).filter(Boolean);
 
   // ---------- wall / area page
-  let apId = null, apTab = null; const apStack = [];
+  let apId = null; const apStack = [];
+  const LAYOUTS = { page: "Page", map: "Map", cards: "Cards" };
+  let apLayout = (() => { try { const v = localStorage.getItem("apLayout"); return LAYOUTS[v] ? v : "page"; } catch (e) { return "page"; } })();
   function areaBack() { if (apStack.length) openArea(apStack.pop(), null, true); else closeArea(); }
   const distLabel = (m) => SET.units === "metric" ? (m < 950 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`) : (m * 3.281 < 1000 ? `${Math.round(m * 3.281 / 10) * 10} ft` : `${(m / 1609.34).toFixed(1)} mi`);
   function nearbyWalls(id) { // closest other walls to this one, within 2 km, nearest first
@@ -860,44 +869,81 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   }
   function openArea(id, tab, isBack) {
     const a = areaById[id]; if (!a) return;
-    if (!(routesByArea[id] || []).length && !isBack) return scopeTo([id]);
     if (!isBack && apId && apId !== id) apStack.push(apId);
     apId = id;
     const kids = (childrenOf[id] || []).filter((c) => hasRoutes(c.id)), direct = routesByArea[id] || [];
-    const photos = photosIn(id), topos = photos.filter((p) => p.kind === "topo"), plain = photos.filter((p) => p.kind !== "topo");
-    const tabs = [];
-    if (kids.length) tabs.push(["walls", `Walls ${kids.length}`]);
-    if (direct.length) tabs.push(["routes", `Routes ${direct.length}`]);
-    tabs.push(["topo", `Topos ${topos.length}`], ["photo", `Photos ${plain.length}`], ["info", "Info"]);
-    apTab = tabs.some((t) => t[0] === tab) ? tab : tabs[0][0];
+    const photos = photosIn(id), topos = photos.filter(isTopoish), plain = photos.filter((p) => !isTopoish(p));
+    const ownAll = (photosBy["area:" + id] || []).filter(hasImg), ownIds = new Set(ownAll.map((p) => p.id));
+    const ownTopos = topos.filter((p) => ownIds.has(p.id)), belowTopos = topos.filter((p) => !ownIds.has(p.id)), ownPlain = plain.filter((p) => ownIds.has(p.id)), belowPlain = plain.filter((p) => !ownIds.has(p.id));
+    const kind = kids.length ? "area" : "wall", ownLabel = `On this ${kind}`, belowLabel = kids.length ? "From the walls and routes below" : "From the routes";
     const crumbs = []; for (let x = areaById[a.parent]; x; x = areaById[x.parent]) crumbs.unshift(x);
     $("apCrumbs").innerHTML = crumbs.filter((x) => x.id !== P.root.id || true).map((x) => `<a data-area="${x.id}">${esc(short(x.n))}</a>`).join(" › ");
     $("apTitle").textContent = short(a.n);
     $("apStar").dataset.star = "a:" + id; $("apStar").classList.toggle("on", starred.has("a:" + id)); $("apStar").textContent = starred.has("a:" + id) ? "\u2605" : "\u2606";
-    $("apTabs").innerHTML = tabs.map(([k, l]) => `<button data-t="${k}" class="${k === apTab ? "on" : ""}" type="button">${esc(l)}</button>`).join("");
+    $("apTabs").style.display = "none"; $("apLay").textContent = LAYOUTS[apLayout] + " \u25be";
     const body = $("apBody");
+    const expanded = new Set();
+    const nb = nearbyWalls(id);
+    const secH = (t, link) => `<div class="sec"><h3 class="hrow"><span>${t}</span>${link || ""}</h3></div>`;
+    const strip = (items, key, title) => {
+      if (!items.length) return "";
+      const open = expanded.has(key), n = items.length;
+      if (open) return secH(`${title} \u00b7 ${n}`, `<button type="button" class="lnk" data-exp="${key}">Show fewer</button>`) + gallery2(key === "topo" ? ownTopos : ownPlain, key === "topo" ? belowTopos : belowPlain, ownLabel, belowLabel);
+      const head = ranked(items.filter(hasImg)).slice(0, 14);
+      return secH(`${title} \u00b7 ${n}`, n > head.length || true ? `<button type="button" class="lnk" data-exp="${key}">All ${n} \u203a</button>` : "") + `<div class="gallery hstrip">${head.map((p) => { const o = photoOwner(p); return `<figure data-photo="${p.id}"><img loading="lazy" src="${photoSrc(p)}">${photoBadge(p) ? `<span class="tag">${photoBadge(p)}</span>` : ""}<figcaption>${esc(o ? o.n : "")}</figcaption></figure>`; }).join("")}</div>`;
+    };
+    const kidsTitle = kids.some((k) => isContainer(k.id)) ? "Areas" : "Walls";
+    const kidsRows = () => kids.length ? secH(`${kidsTitle} \u00b7 ${kids.length}`) + kids.map((w) => wallRow(w)).join("") : "";
+    const kidsCards = () => !kids.length ? "" : secH(`${kidsTitle} \u00b7 ${kids.length}`) + `<div class="cards">${kids.map((k) => { const ph = ranked(photosIn(k.id).filter(hasImg))[0], st = stat(k.id); return `<button type="button" class="card" data-area="${k.id}"><div class="ci">${ph ? `<img loading="lazy" src="${photoSrc(ph)}">` : ""}${ph && photoBadge(ph) ? `<span class="tag">${photoBadge(ph)}</span>` : ""}</div><div class="ct"><b>${esc(short(k.n))}</b><small>${isContainer(k.id) ? `${st.kids} area${st.kids === 1 ? "" : "s"} \u00b7 ` : ""}${st.routes.toLocaleString()} route${st.routes === 1 ? "" : "s"}</small></div></button>`; }).join("")}</div>`;
+    const routesPart = () => {
+      if (!direct.length) return "";
+      const f = filters(), sort = localStorage.getItem("wallSort") || "lr";
+      const ok = (r) => passes(r, f), hidden = direct.filter((r) => !ok(r)).length;
+      const pos = new Map(direct.map((r, i) => [r.id, i + 1]));
+      const rows = [...direct];
+      if (sort === "az") rows.sort((a, b) => a.n.localeCompare(b.n));
+      else if (sort === "grade") rows.sort((a, b) => (a.gs || "z").localeCompare(b.gs || "z") || (a.gk ?? 99) - (b.gk ?? 99));
+      else if (sort === "stars") rows.sort((a, b) => (b.stars || 0) - (a.stars || 0) || (b.votes || 0) - (a.votes || 0));
+      const opts = [["lr", "Left to right"], ["az", "A\u2013Z"], ["grade", "Grade"], ["stars", "Stars"]];
+      const nearHtml = nb.length ? `<div class="sec"><h3>Nearby walls</h3></div><div class="neighbors" id="nearw">${nb.map(({ w, m }) => `<button type="button" data-nw="${w.id}"><small>${distLabel(m)}</small><span class="nm">${esc(short(w.n))}</span></button>`).join("")}</div>` : "";
+      return nearHtml + secH(`Routes \u00b7 ${direct.length}`) + `<div class="sortbar"><select id="wallSort">${opts.map(([k, l]) => `<option value="${k}"${k === sort ? " selected" : ""}>${l}</option>`).join("")}</select><span class="note">${hidden ? `${hidden} of ${direct.length} don't match your filters (greyed)` : "In order along the wall, as Mountain Project lists them."}</span></div>` + rows.map((r) => routeRow(r, pos.get(r.id), null, !ok(r))).join("");
+    };
+    const infoPart = () => {
+      const h = `${EN.areas[id] ? `<div class="sec bar"><h3>Summary <small>written by AI from the description and comments below</small></h3><div class="prose">${prose(EN.areas[id])}</div></div>` : ""}${a.desc ? `<div class="sec bar"><h3>Description</h3><div class="prose">${prose(a.desc)}</div></div>` : ""}${a.access ? `<div class="sec bar"><h3>Getting there</h3><div class="prose">${prose(a.access)}</div></div>` : ""}${(commentsBy["area:" + id] || []).length ? `<div class="sec"><h3>Comments \u00b7 ${commentsBy["area:" + id].length}</h3>${commentsHtml(commentsBy["area:" + id])}</div>` : ""}`;
+      return h;
+    };
+    const facts = () => `<div class="facts">${[[kids.length, kidsTitle.toLowerCase()], [routesIn(id).length, "routes"], [topos.length, "topos"], [plain.length, "photos"]].filter((x) => x[0]).map(([n, l]) => `<div><b>${n.toLocaleString()}</b><small>${l}</small></div>`).join("")}</div>`;
+    let mini = null;
+    const miniMap = () => {
+      const pts = kids.map((k) => ({ k, ll: wallPos[k.id] })).filter((x) => x.ll);
+      const own = routesIn(id).filter((r) => r.lat != null).map((r) => [r.lat, r.lon]);
+      if (!pts.length && !own.length) return "";
+      return `<div id="apMini"></div>`;
+    };
+    const initMini = () => {
+      const el = $("apMini"); if (mini) { mini.remove(); mini = null; } if (!el) return;
+      mini = L.map(el, { rotate: false, rotateControl: false, zoomControl: false, attributionControl: false, dragging: false, touchZoom: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, minZoom: 5, maxZoom: 19 });
+      (has("topo") ? tiles("topo") : has("imagery") ? tiles("imagery") : L.tileLayer("", {})).addTo(mini);
+      const ll = [];
+      kids.forEach((k) => { const p = wallPos[k.id]; if (!p) return; ll.push(p); const st = stat(k.id); L.marker(p, { icon: L.divIcon({ className: "", html: `<div class="minipin" data-area="${k.id}">${esc(short(k.n))}</div>`, iconSize: [0, 0] }) }).on("click", () => openArea(k.id)).addTo(mini); });
+      if (!kids.length) routesIn(id).filter((r) => r.lat != null).forEach((r) => { const p = [r.lat, r.lon]; ll.push(p); L.circleMarker(p, { radius: 5, weight: 2, color: "#fff", fillColor: "#1f5c43", fillOpacity: 1 }).addTo(mini); });
+      mini.invalidateSize();
+      const med = (k) => { const v = ll.map((x) => x[k]).sort((a, b) => a - b); return v[v.length >> 1]; }, mid = ll.length ? [med(0), med(1)] : null;
+      const near = mid ? ll.filter((x) => Math.abs(x[0] - mid[0]) < 0.6 && Math.abs(x[1] - mid[1]) < 0.6) : []; // ignore stray far-away coordinates
+      const fit = () => { if (!mini) return; mini.invalidateSize(); if (near.length) mini.fitBounds(L.latLngBounds(near).pad(0.25), { maxZoom: 17, animate: false }); else mini.setView(map.getCenter(), 12); if (mini.getZoom() < 10 && mid) mini.setView(mid, 10, { animate: false }); }; // tiles start at zoom 10
+      fit(); setTimeout(fit, 120);
+    };
     const render = () => {
-      if (apTab === "walls") body.innerHTML = kids.map(wallRow).join("");
-      else if (apTab === "routes") {
-        const f = filters(), sort = localStorage.getItem("wallSort") || "lr";
-        const ok = (r) => passes(r, f), hidden = direct.filter((r) => !ok(r)).length;
-        const pos = new Map(direct.map((r, i) => [r.id, i + 1]));
-        const rows = [...direct];
-        if (sort === "az") rows.sort((a, b) => a.n.localeCompare(b.n));
-        else if (sort === "grade") rows.sort((a, b) => (a.gs || "z").localeCompare(b.gs || "z") || (a.gk ?? 99) - (b.gk ?? 99));
-        else if (sort === "stars") rows.sort((a, b) => (b.stars || 0) - (a.stars || 0) || (b.votes || 0) - (a.votes || 0));
-        const opts = [["lr", "Left to right"], ["az", "A–Z"], ["grade", "Grade"], ["stars", "Stars"]];
-        const nb = nearbyWalls(id), nearHtml = nb.length ? `<div class="sec"><h3>Nearby walls</h3></div><div class="neighbors" id="nearw">${nb.map(({ w, m }) => `<button type="button" data-nw="${w.id}"><small>${distLabel(m)}</small><span class="nm">${esc(short(w.n))}</span></button>`).join("")}</div>` : "";
-        body.innerHTML = nearHtml + `<div class="sortbar"><select id="wallSort">${opts.map(([k, l]) => `<option value="${k}"${k === sort ? " selected" : ""}>${l}</option>`).join("")}</select><span class="note">${hidden ? `${hidden} of ${direct.length} don't match your filters (greyed)` : "In order along the wall, as Mountain Project lists them."}</span></div>` + rows.map((r) => routeRow(r, pos.get(r.id), null, !ok(r))).join("");
-        $("wallSort").onchange = (e) => { localStorage.setItem("wallSort", e.target.value); render(); };
-      }
-      else if (apTab === "topo") body.innerHTML = gallery(topos);
-      else if (apTab === "photo") body.innerHTML = gallery(plain);
-      else body.innerHTML = `${EN.areas[id] ? `<div class="sec bar"><h3>Summary <small>written by AI from the description and comments below</small></h3><div class="prose">${prose(EN.areas[id])}</div></div>` : ""}${a.desc ? `<div class="sec bar"><h3>Description</h3><div class="prose">${prose(a.desc)}</div></div>` : ""}${a.access ? `<div class="sec bar"><h3>Getting there</h3><div class="prose">${prose(a.access)}</div></div>` : ""}${!a.desc && !a.access ? '<div class="empty">No description.</div>' : ""}${(commentsBy["area:" + id] || []).length ? `<div class="sec"><h3>Comments \u00b7 ${commentsBy["area:" + id].length}</h3>${commentsHtml(commentsBy["area:" + id])}</div>` : ""}`;
+      const T = strip(topos, "topo", "Topos & maps"), PH = strip(plain, "photo", "Photos"), I = infoPart(), R = routesPart();
+      const order = apLayout === "map" ? [miniMap(), kidsRows(), R, T, I, PH] : apLayout === "cards" ? [facts(), kidsCards(), R, T, I, PH] : [T, kidsRows(), R, I, PH];
+      body.innerHTML = order.join("") || '<div class="empty">Nothing here.</div>';
+      if (apLayout === "map") initMini(); else if (mini) { mini.remove(); mini = null; }
+      const ws = $("wallSort"); if (ws) ws.onchange = (e) => { localStorage.setItem("wallSort", e.target.value); const y = body.scrollTop; render(); body.scrollTop = y; };
+      body.querySelectorAll("[data-exp]").forEach((b) => (b.onclick = () => { const k = b.dataset.exp, y = body.scrollTop; expanded.has(k) ? expanded.delete(k) : expanded.add(k); render(); body.scrollTop = y; }));
       body.querySelectorAll("[data-nw]").forEach((b) => (b.onclick = () => openArea(b.dataset.nw)));
       wire(body); wireComments(body); body.scrollTop = 0;
     };
-    $("apTabs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; apTab = b.dataset.t; [...$("apTabs").children].forEach((x) => x.classList.toggle("on", x === b)); render(); };
+    $("apLay").onclick = () => { const ks = Object.keys(LAYOUTS); apLayout = ks[(ks.indexOf(apLayout) + 1) % ks.length]; try { localStorage.setItem("apLayout", apLayout); } catch (e) { /* ignore */ } $("apLay").textContent = LAYOUTS[apLayout] + " \u25be"; render(); };
     $("apCrumbs").onclick = (e) => { const l = e.target.closest("[data-area]"); if (l) openArea(l.dataset.area); };
     $("apBack").onclick = areaBack; $("apStar").onclick = () => toggleStar("a:" + id);
     $("apMap").onclick = () => { closeArea(); setView("map"); const rs = routesIn(id).filter((r) => r.lat != null); if (rs.length) map.fitBounds(L.latLngBounds(rs.map((r) => [r.lat, r.lon])).pad(0.3), { maxZoom: 19 }); else if (wallPos[id]) map.setView(wallPos[id], 17); };
@@ -909,7 +955,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
   function closeDetail() { const was = !$("detail").hidden; $("detail").hidden = true; document.body.classList.remove("sheet-open"); selected = null; dropLayer("detail"); if (was) redraw(); }
   function carousel(photos) {
     const have = ranked(photos.filter(hasImg));
-    return have.length ? `<div class="carousel">${have.map((p) => `<figure data-p="${p.id}"><img loading="lazy" src="${photoSrc(p, p.kind === "topo")}">${p.kind === "topo" ? '<span class="tag">TOPO</span>' : ""}</figure>`).join("")}</div>` : "";
+    return have.length ? `<div class="carousel">${have.map((p) => `<figure data-p="${p.id}"><img loading="lazy" src="${photoSrc(p, p.kind === "topo")}">${photoBadge(p) ? `<span class="tag">${photoBadge(p)}</span>` : ""}</figure>`).join("")}</div>` : "";
   }
   // Protection text on MP is free text. Pull out the parts that recur (bolt count, anchor type, gear range and kinds,
   // pads, warnings) as chips; the full original text is always shown under them.
@@ -979,13 +1025,16 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     pk.querySelectorAll("[data-star]").forEach((b) => (b.onclick = () => toggleStar(b.dataset.star)));
     pk.querySelectorAll("img[data-pp]").forEach((im, _, all) => (im.onclick = () => showPhoto(P.photos.find((p) => p.id === im.dataset.pp), photosOf(all, "pp"))));
     const cur = pk.querySelector(".neighbors .cur"); if (cur) cur.scrollIntoView({ inline: "center", block: "nearest" });
-    const g = pk.querySelector(".pk-grab"); // drag up/down to resize; drag right down to dismiss
-    g.onpointerdown = (e) => {
-      e.preventDefault(); g.setPointerCapture(e.pointerId);
-      const y0 = e.clientY, h0 = pk.offsetHeight, maxH = Math.max(160, pk.getBoundingClientRect().bottom - 80); let h = h0;
-      g.onpointermove = (m) => { h = Math.min(maxH, h0 + (y0 - m.clientY)); pk.style.height = Math.max(90, h) + "px"; pk.classList.toggle("dismiss", h < 120); };
-      g.onpointerup = g.onpointercancel = () => { g.onpointermove = g.onpointerup = g.onpointercancel = null; pk.classList.remove("dismiss"); if (h < 120) { pk.style.height = ""; closePeek(); } };
-    };
+    // drag the top of the card (grab bar or header, not the buttons) up/down to resize; drag it all the way down to close
+    const head = pk.querySelector(".pk-head"); let drag = null, moved = false;
+    const start = (y, e) => { if (e.target.closest("button, .star")) return false; drag = { y0: y, h0: pk.offsetHeight, maxH: Math.max(160, pk.getBoundingClientRect().bottom - 80), h: pk.offsetHeight }; moved = false; return true; };
+    const move = (y) => { if (!drag) return; const dy = drag.y0 - y; if (Math.abs(dy) > 6) moved = true; if (!moved) return; drag.h = Math.min(drag.maxH, drag.h0 + dy); pk.style.height = Math.max(0, drag.h) + "px"; pk.classList.toggle("dismiss", drag.h < 150); };
+    const end = () => { if (!drag) return; const h = drag.h; drag = null; pk.classList.remove("dismiss"); if (moved && h < 150) { closePeek(); } };
+    head.addEventListener("touchstart", (e) => { if (start(e.touches[0].clientY, e)) e.stopPropagation(); }, { passive: true });
+    head.addEventListener("touchmove", (e) => { if (drag) { e.preventDefault(); e.stopPropagation(); move(e.touches[0].clientY); } }, { passive: false });
+    head.addEventListener("touchend", end); head.addEventListener("touchcancel", end);
+    head.addEventListener("click", (e) => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);
+    head.addEventListener("mousedown", (e) => { if (!start(e.clientY, e)) return; const mm = (m) => move(m.clientY), mu = () => { removeEventListener("mousemove", mm); removeEventListener("mouseup", mu); end(); }; addEventListener("mousemove", mm); addEventListener("mouseup", mu); });
   }
   function pkPan(pk, pos) {
     if (!pos) return;

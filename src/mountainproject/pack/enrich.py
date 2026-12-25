@@ -216,15 +216,19 @@ def worst_case_cost(est: dict[str, float], model: str) -> float:
 
 
 # ---------- photo classification (vision): decides gallery order, never hides a photo
-PHOTO_LABELS = ["topo", "labelled_wall", "wall", "climber", "other"]
-PHOTO_SYSTEM = """You classify one Mountain Project photo for a crag guide. Return JSON only: {"label": ..., "why": ...}.
-Labels:
-- topo: a photo with route lines or numbers drawn over the rock.
+PHOTO_LABELS = ["topo_photo", "topo_page", "topo_sketch", "wall_map", "labelled_wall", "wall", "climber_wall", "climber", "other"]
+PHOTO_SYSTEM = """You classify one Mountain Project photo for a crag guide. The goal is to rank photos by how well they help a climber work out WHERE on a wall or crag they are. Return JSON only: {"label": ..., "why": ...}.
+Labels, best first:
+- topo_photo: a real photograph of rock with route lines, numbers, arrows, bolts or other markings drawn or overlaid on it.
+- topo_page: a guidebook page, scan or screenshot (text, grades, several routes, a photo or diagram with routes marked) that shows where routes are.
+- topo_sketch: a black-and-white or simple line drawing / cartoon of the wall or crag with routes indicated. Not a photograph.
+- wall_map: a map, aerial or satellite view, or plan view of an area or crag with walls, trails, parking or routes marked.
 - labelled_wall: a photo of a cliff or boulder with text labels (route names or grades) added, but no drawn lines.
-- wall: a clear plain photo of the cliff, wall or boulder itself, useful for seeing where routes are.
-- climber: a person climbing, belaying or posing is the main subject, so the rock is secondary.
+- wall: a clear plain photo of the cliff, wall or boulder itself, with the rock features visible.
+- climber_wall: a person climbing, belaying or posing, but the rock face behind them is clearly visible and shows distinctive features (cracks, ledges, roofs, colour changes).
+- climber: a person is the main subject and the rock is mostly hidden, close up or featureless.
 - other: scenery, camp, car, close-up of holds or gear, people at the base, anything else.
-"why" is under 12 words. The caption is only a hint; trust the image."""
+If it is a drawn diagram or a page of a guidebook, prefer topo_page or topo_sketch over other. "why" is under 12 words. The caption is only a hint; trust the image."""
 
 
 def build_photo_requests(pack_dir: Path, photos: list[dict[str, Any]], model: str) -> list[dict[str, Any]]:
@@ -238,11 +242,13 @@ def build_photo_requests(pack_dir: Path, photos: list[dict[str, Any]], model: st
         f = pack_dir / "photos" / "thumb" / f'{p["id"]}.jpg'
         if not f.exists():
             continue
-        data = base64.standard_b64encode(f.read_bytes()).decode()
+        raw = f.read_bytes()
+        media = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/gif" if raw[:3] == b"GIF" else "image/webp" if raw[8:12] == b"WEBP" else "image/jpeg"
+        data = base64.standard_b64encode(raw).decode()
         reqs.append({"custom_id": f'photo-{p["id"]}', "params": {
             "model": model, "max_tokens": 120, **_thinking_params(model), "system": PHOTO_SYSTEM,
             "messages": [{"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}},
+                {"type": "image", "source": {"type": "base64", "media_type": media, "data": data}},
                 {"type": "text", "text": f'Caption: {p.get("title") or "(none)"}\nMountain Project already flags this as a topo: {p["kind"] == "topo"}'},
             ]}]}})
     return reqs
