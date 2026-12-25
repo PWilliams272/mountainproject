@@ -588,7 +588,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
       n.addEventListener("contextmenu", (e) => e.preventDefault());
       n.onclick = () => { if (fired) { fired = false; return; } openRoute(id); };
     });
-    el.querySelectorAll("[data-photo]").forEach((n) => (n.onclick = () => showPhoto(P.photos.find((p) => p.id === n.dataset.photo))));
+    el.querySelectorAll("[data-photo]").forEach((n, _, all) => (n.onclick = () => showPhoto(P.photos.find((p) => p.id === n.dataset.photo), photosOf(all, "photo"))));
     el.querySelectorAll("[data-area]").forEach((n) => (n.onclick = () => openArea(n.dataset.area)));
     el.querySelectorAll("[data-star]").forEach((n) => (n.onclick = (e) => { e.stopPropagation(); toggleStar(n.dataset.star); }));
     el.querySelectorAll("[data-tick]").forEach((n) => (n.onclick = (e) => { e.stopPropagation(); openLog(n.dataset.tick); }));
@@ -824,12 +824,24 @@ function start(P, BASE, packNames, currentPack, packMeta) {
 
   // ---------- photo viewer
   function closeViewer() { $("viewer").hidden = true; document.body.classList.remove("viewer-open"); dropLayer("viewer"); }
-  function showPhoto(p) {
+  // full-screen viewer: swipe left/right through the set the tapped photo came from, with "N of M"
+  function showPhoto(p, list) {
     if (!p) return;
-    const o = photoOwner(p), v = $("viewer");
-    v.innerHTML = `<div class="bar"><span>${esc(o ? o.n : "")}${p.title ? " · " + esc(p.title) : ""}</span><button id="vx">Close</button></div><div class="stage"><img src="${photoSrc(p, true)}"></div>`;
+    const set = list && list.length ? list : [p], start = Math.max(0, set.findIndex((x) => x.id === p.id)), v = $("viewer");
+    const cap = (q) => { const o = photoOwner(q); return `${esc(o ? o.n : "")}${q.title ? " \u00b7 " + esc(q.title) : ""}`; };
+    v.innerHTML = `<div class="bar"><span id="vcap"></span><span id="vcount"></span><button id="vx">Close</button></div><div class="stage"><div class="vtrack">${set.map((q, i) => `<div class="vslide"><img ${Math.abs(i - start) <= 1 ? "" : "data-"}src="${photoSrc(q, true)}"></div>`).join("")}</div></div>`;
+    const tr = v.querySelector(".vtrack"); let cur = -1;
+    const upd = () => {
+      const i = Math.min(set.length - 1, Math.max(0, Math.round(tr.scrollLeft / tr.clientWidth)));
+      if (i === cur) return; cur = i;
+      $("vcap").innerHTML = cap(set[i]); $("vcount").textContent = set.length > 1 ? `${i + 1} of ${set.length}` : "";
+      [i - 1, i, i + 1].forEach((k) => { const im = tr.children[k] && tr.children[k].firstChild; if (im && im.dataset.src) { im.src = im.dataset.src; delete im.dataset.src; } });
+    };
+    tr.onscroll = upd; tr.addEventListener("scrollend", upd);
     v.hidden = false; document.body.classList.add("viewer-open"); pushLayer("viewer", closeViewer); $("vx").onclick = closeViewer;
+    tr.scrollLeft = start * tr.clientWidth; upd();
   }
+  const photosOf = (nodes, attr) => [...nodes].map((n) => P.photos.find((p) => p.id === n.dataset[attr])).filter(Boolean);
 
   // ---------- wall / area page
   let apId = null, apTab = null; const apStack = [];
@@ -953,77 +965,87 @@ function start(P, BASE, packNames, currentPack, packMeta) {
     const op = e.o ? `<div class="note">Commenters say it's ${esc(e.o === "soft" ? "soft" : e.o === "hard" ? "hard" : "fair")} for the grade${e.oq ? `: "${esc(e.oq)}"` : ""}</div>` : "";
     return `<div class="sec"><h3>Style <small>auto-tagged from the text below · tap a tag for the quote</small></h3><div class="chips">${chips}</div><div class="note" id="tagq"></div>${op}</div>`;
   }
-  // ---------- map tap on a route: small preview card with photos, description and the routes next door
-  function peekRoute(id, pan) {
+  // ---------- map tap on a route or wall: preview card (grab bar to resize, arrow opens the full page)
+  let pkWalls = [], pkFrom = null;
+  const pkDefault = (wall) => Math.round(innerHeight * (wall ? 0.595 : 0.58));
+  function pkSize(pk, wall, wasOpen) {
+    const maxH = Math.max(160, pk.getBoundingClientRect().bottom - 80);
+    if (!wasOpen || !pk.style.height) pk.style.height = Math.min(maxH, pkDefault(wall)) + "px";
+    else if (pk.offsetHeight > maxH) pk.style.height = maxH + "px";
+  }
+  function pkWire(pk, id, open, opts) {
+    pk.querySelectorAll("[data-pkclose]").forEach((b) => (b.onclick = closePeek));
+    pk.querySelectorAll("[data-pkopen]").forEach((b) => (b.onclick = () => { closePeek(true); open(id); }));
+    pk.querySelectorAll("[data-star]").forEach((b) => (b.onclick = () => toggleStar(b.dataset.star)));
+    pk.querySelectorAll("img[data-pp]").forEach((im, _, all) => (im.onclick = () => showPhoto(P.photos.find((p) => p.id === im.dataset.pp), photosOf(all, "pp"))));
+    const cur = pk.querySelector(".neighbors .cur"); if (cur) cur.scrollIntoView({ inline: "center", block: "nearest" });
+    const g = pk.querySelector(".pk-grab"); // drag up/down to resize; drag right down to dismiss
+    g.onpointerdown = (e) => {
+      e.preventDefault(); g.setPointerCapture(e.pointerId);
+      const y0 = e.clientY, h0 = pk.offsetHeight, maxH = Math.max(160, pk.getBoundingClientRect().bottom - 80); let h = h0;
+      g.onpointermove = (m) => { h = Math.min(maxH, h0 + (y0 - m.clientY)); pk.style.height = Math.max(90, h) + "px"; pk.classList.toggle("dismiss", h < 120); };
+      g.onpointerup = g.onpointercancel = () => { g.onpointermove = g.onpointerup = g.onpointercancel = null; pk.classList.remove("dismiss"); if (h < 120) { pk.style.height = ""; closePeek(); } };
+    };
+  }
+  function pkPan(pk, pos) {
+    if (!pos) return;
+    const up = (parseFloat(getComputedStyle(pk).bottom) + pk.offsetHeight) / 2;
+    if (m3 && !$("map3d").hidden) m3.easeTo({ center: [pos[1], pos[0]], offset: [0, -up], duration: 500 });
+    else { const q = map.project(pos); map.panTo(map.unproject([q.x, q.y + up]), { animate: true }); }
+  }
+  const chipB = (id, cls, label, sub) => `<button data-${cls}="${id}"><span class="nm">${esc(label)}</span><small>${esc(sub)}</small></button>`;
+  function peekRoute(id, pan, from) {
     const r = routeById[id]; if (!r) return;
-    const wasOpen = !$("peek").hidden; selected = id;
-    const sibs = routesByArea[r.area] || [], idx = sibs.findIndex((s) => s.id === id);
+    const wasOpen = !$("peek").hidden; selected = id; pkFrom = from || null;
+    const sibs = routesByArea[r.area] || [];
     const pics = ranked((photosBy["route:" + id] || []).concat(photosBy["area:" + r.area] || []).filter(hasImg)).slice(0, 8);
     const facts = [(r.types || []).join(" \u00b7 "), r.ft ? fmtLen(r.ft) : "", r.pitches ? `${r.pitches} pitches` : "", r.stars ? `${st1(r.stars)} \u2605 (${r.votes})` : ""].filter(Boolean).join("  \u00b7  ");
     const desc = String(r.desc || "").replace(/\s+/g, " ").trim();
     const pk = $("peek"); pk.classList.remove("wall");
-    pk.innerHTML = `<div class="pk-top"><span class="grade-pill">${esc(r.g || "?")}</span><div class="pk-t" data-pkopen role="button"><b>${esc(r.n)}</b><small>${esc(areaPath(r.area))}</small></div>${starBtn("r:" + id)}<button type="button" class="icon" data-pkopen aria-label="Open route page">&#8250;</button><button type="button" class="icon" data-pkclose aria-label="Close">&times;</button></div>
-      ${facts ? `<div class="pk-f">${esc(facts)}</div>` : ""}
-      ${pics.length ? `<div class="pk-pics">${pics.map((p) => `<img data-pp="${p.id}" loading="lazy" src="${photoSrc(p, false)}">`).join("")}</div>` : ""}
-      ${desc ? `<div class="pk-d">${esc(desc)}</div>` : ""}
-      <div class="pk-nav">
-        <div class="neighbors" id="pkn">${sibs.map((s) => `<button data-pn="${s.id}" class="${s.id === id ? "cur" : ""}"><span class="nm">${esc(s.n)}</span><small>${esc(s.g || "")}</small></button>`).join("")}</div>
-      </div>
-`;
-    pk.hidden = false; document.body.classList.add("peek-open"); if (!wasOpen) pushLayer("peek", closePeek);
-    pk.querySelector("[data-pkclose]").onclick = closePeek;
-    pk.querySelectorAll("[data-pkopen]").forEach((b) => (b.onclick = () => { const i = id; closePeek(true); openRoute(i); }));
-    pk.querySelectorAll("[data-pn]").forEach((b) => (b.onclick = () => peekRoute(b.dataset.pn, true)));
-    pk.querySelectorAll("[data-star]").forEach((b) => (b.onclick = () => toggleStar(b.dataset.star)));
-    pk.querySelectorAll("img[data-pp]").forEach((im) => (im.onclick = () => showPhoto(P.photos.find((p) => p.id === im.dataset.pp))));
-    const cur = pk.querySelector(".neighbors .cur"); if (cur) cur.scrollIntoView({ inline: "center", block: "nearest" });
-    if (pan && r.lat != null) {
-      const pos = lastPos.get(id) || [r.lat, r.lon];
-      const up = ($("peek").offsetHeight || 220) / 2 + 20; // keep the dot in the part of the map the card leaves free
-      if (m3 && !$("map3d").hidden) m3.easeTo({ center: [pos[1], pos[0]], offset: [0, -up], duration: 500 });
-      else { const q = map.project(pos); map.panTo(map.unproject([q.x, q.y + up]), { animate: true }); }
-    }
+    pk.innerHTML = `<div class="pk-head"><div class="pk-grab"><i></i></div>${pkFrom ? `<button type="button" class="pk-back" data-pkback>\u2039 Back to wall</button>` : ""}
+      <div class="pk-top"><div class="pk-t" data-pkopen role="button"><b>${esc(r.n)} <span class="pk-g">${esc(r.g || "?")}</span></b><small>${esc(areaPath(r.area))}</small></div>${starBtn("r:" + id)}<button type="button" class="icon acc" data-pkopen aria-label="Open route page">&#8250;</button></div></div>
+      <div class="pk-body">${facts ? `<div class="pk-f">${esc(facts)}</div>` : ""}
+      ${pics.length ? `<div class="pk-pics tall">${pics.map((p) => `<img data-pp="${p.id}" loading="lazy" src="${photoSrc(p, false)}">`).join("")}</div>` : ""}
+      ${desc ? `<div class="pk-d">${esc(desc)}</div>` : ""}</div>
+      <div class="pk-nav"><div class="neighbors" id="pkn">${sibs.map((s) => chipB(s.id, "pn", s.n, s.g || "").replace("<button", `<button class="${s.id === id ? "cur" : ""}"`)).join("")}</div></div>`;
+    pk.hidden = false; document.body.classList.add("peek-open"); pushLayer("peek", peekBack); pkSize(pk, false, wasOpen);
+    pkWire(pk, id, openRoute);
+    pk.querySelectorAll("[data-pn]").forEach((b) => (b.onclick = () => peekRoute(b.dataset.pn, true, pkFrom)));
+    const bk = pk.querySelector("[data-pkback]"); if (bk) bk.onclick = peekBack;
+    if (pan && r.lat != null) pkPan(pk, lastPos.get(id) || [r.lat, r.lon]);
     redraw();
+  }
+  function peekWall(id, pan, keep, scrollTo) {
+    const a = areaById[id]; if (!a) return;
+    if (!keep || !pkWalls.includes(id)) pkWalls = [id, ...nearbyWalls(id).map((x) => x.w.id)];
+    const wasOpen = !$("peek").hidden; selected = null; pkFrom = null;
+    const rs = routesIn(id), tc = {}; rs.forEach((r) => { const t = (r.types || [])[0]; if (t) tc[t] = (tc[t] || 0) + 1; });
+    const facts = [`${rs.length} route${rs.length === 1 ? "" : "s"}`, ...Object.entries(tc).sort((p, q) => q[1] - p[1]).slice(0, 4).map(([t, n]) => `${t === "TR" ? "Top rope" : t} ${n}`)].join("  \u00b7  ");
+    const pics = ranked(photosIn(id).filter(hasImg)).slice(0, 8);
+    const desc = String(EN.areas[id] || a.desc || "").replace(/\s+/g, " ").trim();
+    const pk = $("peek"); pk.classList.add("wall");
+    pk.innerHTML = `<div class="pk-head"><div class="pk-grab"><i></i></div>
+      <div class="pk-top"><div class="pk-t" data-pkopen role="button"><b>${esc(short(a.n))}</b><small>${esc(areaPath(a.parent))}</small></div>${starBtn("a:" + id)}<button type="button" class="icon acc" data-pkopen aria-label="Open wall page">&#8250;</button></div></div>
+      <div class="pk-body"><div class="pk-f">${esc(facts)}</div>
+      ${pics.length ? `<div class="pk-pics">${pics.map((p) => `<img data-pp="${p.id}" loading="lazy" src="${photoSrc(p, false)}">`).join("")}</div>` : ""}
+      ${desc ? `<div class="pk-d clamp">${esc(desc)}</div>` : ""}
+      ${pkWalls.length > 1 ? `<div class="pk-nav"><div class="neighbors" id="pkn">${pkWalls.map((w) => chipB(w, "pw", short(areaById[w].n), `${routesIn(w).length} routes`).replace("<button", `<button class="${w === id ? "cur" : ""}"`)).join("")}</div></div>` : ""}
+      <div class="pk-rl">${rs.map((r) => `<div class="row" data-pr="${r.id}"><span class="grade-pill">${esc(r.g || "?")}</span><div class="meta"><div class="name">${esc(r.n)}</div><div class="sub">${r.stars ? st1(r.stars) + " \u2605" : ""}</div></div>${typeTag(r)}</div>`).join("")}</div></div>`;
+    pk.hidden = false; document.body.classList.add("peek-open"); pushLayer("peek", peekBack); pkSize(pk, true, wasOpen);
+    pkWire(pk, id, openArea);
+    pk.querySelectorAll("[data-pw]").forEach((b) => (b.onclick = () => peekWall(b.dataset.pw, true, true)));
+    pk.querySelectorAll("[data-pr]").forEach((b) => (b.onclick = () => peekRoute(b.dataset.pr, true, { wall: id, st: pk.querySelector(".pk-body").scrollTop })));
+    if (scrollTo) pk.querySelector(".pk-body").scrollTop = scrollTo;
+    if (pan && wallPos[id]) pkPan(pk, wallPos[id]);
+    redraw();
+  }
+  function peekBack() { // back arrow / system back: a route opened from a wall returns to that wall first
+    if (pkFrom && !$("peek").hidden) { const f = pkFrom; peekWall(f.wall, true, true, f.st); } else closePeek();
   }
   function closePeek(keepSel) {
     if ($("peek").hidden) return;
-    $("peek").hidden = true; document.body.classList.remove("peek-open"); dropLayer("peek");
+    $("peek").hidden = true; $("peek").style.height = ""; pkFrom = null; document.body.classList.remove("peek-open"); dropLayer("peek");
     if (keepSel !== true) { selected = null; redraw(); }
-  }
-  // map tap on a wall: same card as a route, with the wall's photos and summary and the nearest walls to step through
-  let pkWalls = [];
-  function peekWall(id, pan, keep) {
-    const a = areaById[id]; if (!a) return;
-    if (!keep || !pkWalls.includes(id)) pkWalls = [id, ...nearbyWalls(id).map((x) => x.w.id)];
-    const wasOpen = !$("peek").hidden; selected = null;
-    const rs = routesIn(id), tc = {}; rs.forEach((r) => { const t = (r.types || [])[0]; if (t) tc[t] = (tc[t] || 0) + 1; });
-    const facts = [`${rs.length} route${rs.length === 1 ? "" : "s"}`, ...Object.entries(tc).sort((p, q) => q[1] - p[1]).slice(0, 4).map(([t, n]) => `${t === "TR" ? "Top rope" : t} ${n}`)].join("  \u00b7  ");
-    const pics = ranked(photosIn(id).filter(hasImg)).slice(0, 8), idx = pkWalls.indexOf(id);
-    const desc = String(EN.areas[id] || a.desc || "").replace(/\s+/g, " ").trim();
-    const pk = $("peek");
-    pk.innerHTML = `<div class="pk-top"><div class="pk-t"><b>${esc(short(a.n))}</b><small>${esc(areaPath(a.parent))}</small></div>${starBtn("a:" + id)}<button type="button" class="icon" data-pkclose aria-label="Close">&times;</button></div>
-      <div class="pk-f">${esc(facts)}</div>
-      ${pics.length ? `<div class="pk-pics">${pics.map((p) => `<img data-pp="${p.id}" loading="lazy" src="${photoSrc(p, false)}">`).join("")}</div>` : ""}
-      ${desc ? `<div class="pk-d">${esc(desc)}</div>` : ""}
-      ${pkWalls.length > 1 ? `<div class="pk-nav">
-        <div class="neighbors" id="pkn">${pkWalls.map((w) => `<button data-pw="${w}" class="${w === id ? "cur" : ""}"><span class="nm">${esc(short(areaById[w].n))}</span><small>${routesIn(w).length} routes</small></button>`).join("")}</div>
-      </div>` : ""}
-      <button type="button" class="pill pk-open" data-pkopen>Open wall page \u203a</button>
-      <div class="pk-rl">${rs.map((r) => `<div class="row" data-pr="${r.id}"><span class="grade-pill">${esc(r.g || "?")}</span><div class="meta"><div class="name">${esc(r.n)}</div><div class="sub">${r.stars ? st1(r.stars) + " \u2605" : ""}</div></div>${typeTag(r)}</div>`).join("")}</div>`;
-    pk.classList.add("wall"); pk.scrollTop = 0; pk.hidden = false; document.body.classList.add("peek-open"); if (!wasOpen) pushLayer("peek", closePeek);
-    pk.querySelector("[data-pkclose]").onclick = closePeek;
-    pk.querySelector("[data-pkopen]").onclick = () => { closePeek(true); openArea(id); };
-    pk.querySelectorAll("[data-pw]").forEach((b) => (b.onclick = () => peekWall(b.dataset.pw, true, true)));
-    pk.querySelectorAll("[data-pr]").forEach((b) => (b.onclick = () => { const i = b.dataset.pr; closePeek(true); openRoute(i); }));
-    pk.querySelectorAll("[data-star]").forEach((b) => (b.onclick = () => toggleStar(b.dataset.star)));
-    pk.querySelectorAll("img[data-pp]").forEach((im) => (im.onclick = () => showPhoto(P.photos.find((p) => p.id === im.dataset.pp))));
-    const cur = pk.querySelector(".neighbors .cur"); if (cur) cur.scrollIntoView({ inline: "center", block: "nearest" });
-    if (pan && wallPos[id]) {
-      const pos = wallPos[id], up = ($("peek").offsetHeight || 220) / 2 + 20;
-      if (m3 && !$("map3d").hidden) m3.easeTo({ center: [pos[1], pos[0]], offset: [0, -up], duration: 500 });
-      else { const q = map.project(pos); map.panTo(map.unproject([q.x, q.y + up]), { animate: true }); }
-    }
-    redraw();
   }
   function openRoute(id) {
     const r = routeById[id]; if (!r) return;
@@ -1056,7 +1078,7 @@ function start(P, BASE, packNames, currentPack, packMeta) {
       d._closeProt = () => { if (!raw.hidden) close(); };
     });
     if (!d._protWired) { d._protWired = true; d.addEventListener("click", () => d._closeProt && d._closeProt()); }
-    d.querySelectorAll("figure[data-p]").forEach((el) => (el.onclick = () => showPhoto(P.photos.find((p) => p.id === el.dataset.p))));
+    d.querySelectorAll("figure[data-p]").forEach((el, _, all) => (el.onclick = () => showPhoto(P.photos.find((p) => p.id === el.dataset.p), photosOf(all, "p"))));
     d.querySelectorAll(".tagchip").forEach((el) => (el.onclick = () => { const t = d.querySelector("#tagq"); if (t) t.textContent = el.dataset.q ? `"${el.dataset.q}"` : ""; }));
     d.querySelectorAll("[data-n]").forEach((el) => (el.onclick = () => openRoute(el.dataset.n)));
     d.querySelectorAll("[data-wall]").forEach((el) => (el.onclick = () => openArea(el.dataset.wall)));

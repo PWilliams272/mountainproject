@@ -410,25 +410,32 @@ body.split #keyWrap { bottom: calc(100% - var(--splitTop) + 12px); }
 #panel.stars #bHead { display: none; }
 .maplibregl-marker.clu { border-radius: 50%; background: var(--accent); color: var(--accent-ink); border: 2.5px solid #fff; box-shadow: 0 1px 5px rgba(0,0,0,.4); display: grid; place-items: center; font-size: 13px; font-weight: 800; cursor: pointer; transform-origin: center; } .maplibregl-marker.clu.hot { border-color: #f5b301; }
 
-/* route preview card on the map */
-#peek { position: fixed; z-index: 1150; left: 8px; right: 8px; bottom: 72px; max-width: 560px; margin: 0 auto; background: var(--surface); border-radius: 18px; box-shadow: 0 4px 22px rgba(0,0,0,.35); padding: 10px 12px 12px; animation: up .15s ease-out; }
+/* map preview card (route or wall): header, scrolling body, resize by dragging the grab bar */
+#peek { position: fixed; z-index: 1150; left: 8px; right: 8px; bottom: 72px; max-width: 560px; margin: 0 auto; background: var(--surface); border-radius: 18px; box-shadow: 0 4px 22px rgba(0,0,0,.35); padding: 0 12px 10px; display: flex; flex-direction: column; overflow: hidden; animation: up .15s ease-out; }
+#peek.dismiss { opacity: .55; }
 body.split #peek { bottom: calc(100% - var(--splitTop) + 8px); }
 body.peek-open .fab:not(#compass), body.peek-open #keyWrap { display: none; }
+.pk-head { flex: none; } .pk-grab { height: 24px; display: grid; place-items: center; touch-action: none; cursor: grab; margin: 0 -12px; } .pk-grab i { width: 40px; height: 5px; border-radius: 3px; background: #cfccc2; }
+.pk-back { border: 0; background: none; color: var(--accent); font: inherit; font-size: 13px; font-weight: 700; padding: 0 0 4px; margin-top: -4px; }
 .pk-top { display: flex; align-items: center; gap: 10px; }
-.pk-top .grade-pill { flex: none; font-weight: 800; font-size: 16px; padding: 5px 11px; border-radius: 12px; background: var(--accent); color: var(--accent-ink); }
-.pk-t { flex: 1; min-width: 0; } .pk-t b { display: block; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .pk-t small { display: block; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pk-t { flex: 1; min-width: 0; cursor: pointer; } .pk-t b { display: block; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .pk-g { color: var(--accent); font-weight: 800; margin-left: 4px; } .pk-t small { display: block; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pk-top .icon.acc { background: var(--accent); color: var(--accent-ink); flex: none; width: 38px; height: 38px; font-size: 24px; }
+.pk-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; margin: 0 -12px; padding: 0 12px; }
 .pk-f { margin-top: 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
-.pk-pics { display: flex; gap: 6px; margin-top: 8px; overflow-x: auto; scrollbar-width: none; } .pk-pics img { height: 84px; border-radius: 10px; flex: none; background: var(--chip); }
-.pk-d { margin-top: 8px; font-size: 14px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.pk-nav { display: flex; align-items: center; gap: 4px; margin-top: 10px; } .pk-nav .neighbors { flex: 1; min-width: 0; margin: 0; padding: 0; } .pk-nav .icon { flex: none; width: 34px; height: 40px; font-size: 26px; } .pk-nav .icon:disabled { opacity: .25; }
-.pk-open { display: block; margin: 8px auto 0; }
+.pk-pics { display: flex; gap: 6px; margin-top: 8px; overflow-x: auto; scrollbar-width: none; } .pk-pics img { height: 105px; border-radius: 10px; flex: none; background: var(--chip); } .pk-pics.tall img { height: 130px; }
+.pk-d { margin-top: 8px; font-size: 14px; line-height: 1.38; } .pk-d.clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.pk-nav { flex: none; margin-top: 8px; } .pk-body .pk-nav { margin-top: 8px; }
+.pk-nav .neighbors { margin: 0; padding: 0; gap: 6px; -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 18px, #000 calc(100% - 30px), transparent 100%); mask-image: linear-gradient(90deg, transparent 0, #000 18px, #000 calc(100% - 30px), transparent 100%); }
+.pk-nav .neighbors button { border-radius: 10px; padding: 3px 9px; max-width: 120px; line-height: 1.15; } .pk-nav .neighbors .nm { font-size: 12.5px; } .pk-nav .neighbors small { font-size: 10.5px; font-weight: 700; opacity: .7; }
+.pk-rl { margin-top: 8px; } .pk-rl .row { padding: 8px 10px; margin-bottom: 6px; background: var(--chip); }
+.pk-rl .grade-pill { flex: none; min-width: 48px; text-align: center; font-weight: 800; font-size: 14px; padding: 4px 8px; border-radius: 10px; background: var(--accent); color: var(--accent-ink); }
 .lbl.route { pointer-events: auto; cursor: pointer; }
 .maplibregl-marker-covered { pointer-events: auto; }
 
-#peek.wall { height: min(490px, 68vh); overflow-y: auto; overscroll-behavior: contain; }
-#peek.wall .pk-top { position: sticky; top: -10px; z-index: 2; background: var(--surface); margin: -10px -12px 0; padding: 10px 12px 6px; }
-.pk-rl { margin-top: 8px; } .pk-rl .row { padding: 8px 10px; margin-bottom: 6px; background: var(--chip); }
-.pk-rl .grade-pill { flex: none; min-width: 48px; text-align: center; font-weight: 800; font-size: 14px; padding: 4px 8px; border-radius: 10px; background: var(--accent); color: var(--accent-ink); }
 
 .pk-t[data-pkopen] { cursor: pointer; }
 .pk-nav .neighbors { -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 22px, #000 calc(100% - 34px), transparent 100%); mask-image: linear-gradient(90deg, transparent 0, #000 22px, #000 calc(100% - 34px), transparent 100%); }
+
+#viewer .bar #vcap { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #viewer .bar #vcount { flex: none; opacity: .85; font-variant-numeric: tabular-nums; }
+#viewer .vtrack { display: flex; width: 100%; height: 100%; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; }
+#viewer .vtrack::-webkit-scrollbar { display: none; } #viewer .vslide { flex: none; width: 100%; height: 100%; scroll-snap-align: center; scroll-snap-stop: always; }
